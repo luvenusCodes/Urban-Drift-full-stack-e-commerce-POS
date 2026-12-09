@@ -1,0 +1,559 @@
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_FLOOR
+import secrets
+from typing import Any
+from uuid import UUID
+from fastapi import HTTPException, status
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.schemas.orders import (
+    DeliveryResponse,
+    DeliveryUpdate,
+    OrderCreate,
+    OrderItemResponse,
+    OrderPromotionResponse,
+    OrderResponse,
+    PaymentRecordCreate,
+    PaymentResponse,
+)
+
+
+def _generate_order_number() -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    suffix = secrets.token_hex(3).upper()
+    return f"UD-{stamp}-{suffix}"
+
+
+async def create_order_atomic(
+    db: AsyncSession,
+    payload: OrderCreate,
+    created_by: UUID | None,
+) -> OrderResponse:
+    # Aggregate requested quantities per variant_id in case duplicate lines are passed
+    qty_by_variant: dict[UUID, int] = {}
+    for item in payload.items:
+        qty_by_variant[item.variant_id] = qty_by_variant.get(item.variant_id, 0) + item.quantity
+
+    variant_ids = list(qty_by_variant.keys())
+
+    # 1. Fetch variant & product snapshots
+    var_res = await db.execute(
+        text("""
+            SELECT pv.variant_id, pv.sku, pv.variant_name, pv.is_active,
+                   p.name AS product_name, p.status AS product_status,
+                   TRUNC(COALESCE(pv.price_override, p.base_price))::numeric AS unit_price
+            FROM product_variants pv
+            JOIN products p ON p.product_id = pv.product_id
+            WHERE pv.variant_id = ANY(:variant_ids)
+              AND pv.deleted_at IS NULL
+              AND p.deleted_at IS NULL
+        """),
+        {"variant_ids": variant_ids},
+    )
+    variants_map = {row["variant_id"]: dict(row) for row in var_res.mappings().all()}
+
+    if len(variants_map) != len(variant_ids):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="One or more product variants do not exist.",
+        )
+
+    for vid, v in variants_map.items():
+        if not v["is_active"] or v["product_status"] != "active":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Variant {v['sku']} is not currently active for sale.",
+            )
+
+    # 2. Lock FIFO inventory batches FOR UPDATE and deduct oldest batches first
+    batch_res = await db.execute(
+        text("""
+            SELECT batch_id, variant_id, remaining_quantity, unit_cost, received_at
+            FROM inventory_batches
+            WHERE variant_id = ANY(:variant_ids)
+              AND remaining_quantity > 0
+            ORDER BY received_at ASC, batch_id ASC
+            FOR UPDATE
+        """),
+        {"variant_ids": variant_ids},
+    )
+    batches_by_variant: dict[UUID, list[dict[str, Any]]] = {}
+    for b in batch_res.mappings().all():
+        batches_by_variant.setdefault(b["variant_id"], []).append(dict(b))
+
+    for vid, needed_qty in qty_by_variant.items():
+        batches = batches_by_variant.get(vid, [])
+        total_avail = sum(b["remaining_quantity"] for b in batches)
+        if total_avail < needed_qty:
+            sku = variants_map[vid]["sku"]
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Insufficient stock for SKU {sku}: requested {needed_qty}, available {total_avail}.",
+            )
+
+        remaining_to_allocate = needed_qty
+        for batch in batches:
+            if remaining_to_allocate == 0:
+                break
+            take = min(batch["remaining_quantity"], remaining_to_allocate)
+            await db.execute(
+                text("""
+                    UPDATE inventory_batches
+                    SET remaining_quantity = remaining_quantity - :take,
+                        updated_at = NOW()
+                    WHERE batch_id = :batch_id
+                """),
+                {"take": take, "batch_id": batch["batch_id"]},
+            )
+            remaining_to_allocate -= take
+
+    # 3. Compute subtotal & line snapshots
+    subtotal = Decimal(0)
+    line_records: list[dict[str, Any]] = []
+    for vid, qty in qty_by_variant.items():
+        v = variants_map[vid]
+        unit_price = Decimal(v["unit_price"])
+        line_total = unit_price * qty
+        subtotal += line_total
+        line_records.append(
+            {
+                "variant_id": vid,
+                "product_name_snapshot": v["product_name"],
+                "variant_name_snapshot": v["variant_name"],
+                "sku_snapshot": v["sku"],
+                "quantity": qty,
+                "unit_price_snapshot": unit_price,
+                "line_total": line_total,
+            }
+        )
+
+    # 3b. Lock & validate promo_code if provided
+    promo_row: dict[str, Any] | None = None
+    promo_discount = Decimal(0)
+
+    if payload.promo_code:
+        promo_res = await db.execute(
+            text("""
+                SELECT promotion_id, code, discount_type, discount_value,
+                       min_order_amount, max_uses_total, max_uses_per_user,
+                       current_uses, starts_at, expires_at, is_active,
+                       (NOW() < starts_at) AS not_started,
+                       (expires_at IS NOT NULL AND NOW() >= expires_at) AS expired
+                FROM promotions
+                WHERE code = :code
+                FOR UPDATE
+            """),
+            {"code": payload.promo_code},
+        )
+        found = promo_res.mappings().first()
+        if not found:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Invalid promotion code '{payload.promo_code}'.",
+            )
+        promo_row = dict(found)
+
+        if not promo_row["is_active"]:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Promotion is inactive.")
+        if promo_row["not_started"]:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Promotion has not started yet.")
+        if promo_row["expired"]:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Promotion has expired.")
+        if (
+            promo_row["max_uses_total"] is not None
+            and promo_row["current_uses"] >= promo_row["max_uses_total"]
+        ):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Promotion usage limit reached.")
+        if subtotal < promo_row["min_order_amount"]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Minimum order amount of KES {promo_row['min_order_amount']} required for {promo_row['code']}.",
+            )
+
+        if promo_row["max_uses_per_user"] is not None:
+            if not payload.customer_email and not payload.customer_phone:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="customer_email or customer_phone is required to redeem this per-user promotion.",
+                )
+            user_uses_res = await db.execute(
+                text("""
+                    SELECT COUNT(*)
+                    FROM order_promotions op
+                    JOIN orders o ON o.order_id = op.order_id
+                    WHERE op.promotion_id = :promotion_id
+                      AND o.status <> 'cancelled'
+                      AND (
+                          (:email IS NOT NULL AND LOWER(o.customer_email) = LOWER(:email))
+                          OR (:phone IS NOT NULL AND o.customer_phone = :phone)
+                      )
+                """),
+                {
+                    "promotion_id": promo_row["promotion_id"],
+                    "email": payload.customer_email,
+                    "phone": payload.customer_phone,
+                },
+            )
+            if user_uses_res.scalar_one() >= promo_row["max_uses_per_user"]:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Customer has reached the per-user redemption limit for this promotion.",
+                )
+
+        if promo_row["discount_type"] == "percentage":
+            raw_disc = (subtotal * promo_row["discount_value"]) / Decimal("100")
+            promo_discount = raw_disc.to_integral_value(rounding=ROUND_FLOOR)
+        else:
+            promo_discount = min(promo_row["discount_value"], subtotal)
+
+        if promo_discount <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Calculated promotion discount is zero for this order subtotal.",
+            )
+
+    discount = Decimal(payload.discount_amount) + promo_discount
+    delivery_fee = Decimal(payload.delivery_fee)
+    total_amount = (subtotal - discount) + delivery_fee
+    if total_amount < 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Total discount cannot exceed subtotal_amount + delivery_fee.",
+        )
+
+    # 4. Insert order header
+    order_number = _generate_order_number()
+    order_res = await db.execute(
+        text("""
+            INSERT INTO orders (
+                order_number, channel, customer_name, customer_email, customer_phone,
+                delivery_town_or_county, delivery_notes, status,
+                subtotal_amount, discount_amount, delivery_fee, total_amount,
+                notes, created_by
+            )
+            VALUES (
+                :order_number, :channel, :customer_name, :customer_email, :customer_phone,
+                :delivery_town_or_county, :delivery_notes, 'pending_payment',
+                :subtotal_amount, :discount_amount, :delivery_fee, :total_amount,
+                :notes, :created_by
+            )
+            RETURNING order_id, order_number, channel, customer_name, customer_email,
+                      customer_phone, delivery_town_or_county, delivery_notes, status,
+                      subtotal_amount, discount_amount, delivery_fee, total_amount,
+                      notes, created_by, placed_at
+        """),
+        {
+            "order_number": order_number,
+            "channel": payload.channel,
+            "customer_name": payload.customer_name,
+            "customer_email": payload.customer_email,
+            "customer_phone": payload.customer_phone,
+            "delivery_town_or_county": payload.delivery_town_or_county,
+            "delivery_notes": payload.delivery_notes,
+            "subtotal_amount": subtotal,
+            "discount_amount": discount,
+            "delivery_fee": delivery_fee,
+            "total_amount": total_amount,
+            "notes": payload.notes,
+            "created_by": created_by,
+        },
+    )
+    order_row = dict(order_res.mappings().one())
+    order_id = order_row["order_id"]
+
+    # 4b. Persist order_promotions snapshot & increment promotion usage counter
+    applied_promotion: OrderPromotionResponse | None = None
+    if promo_row is not None:
+        op_res = await db.execute(
+            text("""
+                INSERT INTO order_promotions (
+                    order_id, promotion_id, code_snapshot, discount_applied
+                )
+                VALUES (
+                    :order_id, :promotion_id, :code_snapshot, :discount_applied
+                )
+                RETURNING order_promotion_id, promotion_id, code_snapshot,
+                          discount_applied, applied_at
+            """),
+            {
+                "order_id": order_id,
+                "promotion_id": promo_row["promotion_id"],
+                "code_snapshot": promo_row["code"],
+                "discount_applied": promo_discount,
+            },
+        )
+        applied_promotion = OrderPromotionResponse(**dict(op_res.mappings().one()))
+
+        await db.execute(
+            text("""
+                UPDATE promotions
+                SET current_uses = current_uses + 1,
+                    updated_at = NOW()
+                WHERE promotion_id = :promotion_id
+            """),
+            {"promotion_id": promo_row["promotion_id"]},
+        )
+
+    # 5. Insert order_items snapshots
+    created_items: list[OrderItemResponse] = []
+    for line in line_records:
+        item_res = await db.execute(
+            text("""
+                INSERT INTO order_items (
+                    order_id, variant_id, product_name_snapshot, variant_name_snapshot,
+                    sku_snapshot, quantity, unit_price_snapshot, line_total
+                )
+                VALUES (
+                    :order_id, :variant_id, :product_name_snapshot, :variant_name_snapshot,
+                    :sku_snapshot, :quantity, :unit_price_snapshot, :line_total
+                )
+                RETURNING order_item_id, variant_id, product_name_snapshot,
+                          variant_name_snapshot, sku_snapshot, quantity,
+                          unit_price_snapshot, line_total
+            """),
+            {"order_id": order_id, **line},
+        )
+        created_items.append(OrderItemResponse(**dict(item_res.mappings().one())))
+
+    # 6. Insert initial delivery tracking record
+    del_status = "arranged" if payload.handoff_method == "shop_pickup" else "pending_outreach"
+    del_res = await db.execute(
+        text("""
+            INSERT INTO deliveries (
+                order_id, status, handoff_method, agreed_fee, managed_by
+            )
+            VALUES (
+                :order_id, :status, :handoff_method, :agreed_fee, :managed_by
+            )
+            RETURNING delivery_id, order_id, status, handoff_method,
+                      courier_or_rider_details, agreed_fee, outreach_notes,
+                      managed_by, dispatched_at, delivered_at
+        """),
+        {
+            "order_id": order_id,
+            "status": del_status,
+            "handoff_method": payload.handoff_method,
+            "agreed_fee": delivery_fee,
+            "managed_by": created_by,
+        },
+    )
+    delivery = DeliveryResponse(**dict(del_res.mappings().one()))
+
+    await db.commit()
+    return OrderResponse(
+        **order_row,
+        items=created_items,
+        payments=[],
+        delivery=delivery,
+        applied_promotion=applied_promotion,
+    )
+
+
+async def get_order_detail(db: AsyncSession, order_id: UUID) -> OrderResponse | None:
+    order_res = await db.execute(
+        text("""
+            SELECT order_id, order_number, channel, customer_name, customer_email,
+                   customer_phone, delivery_town_or_county, delivery_notes, status,
+                   subtotal_amount, discount_amount, delivery_fee, total_amount,
+                   notes, created_by, placed_at
+            FROM orders
+            WHERE order_id = :order_id
+        """),
+        {"order_id": order_id},
+    )
+    order_row = order_res.mappings().first()
+    if not order_row:
+        return None
+
+    items_res = await db.execute(
+        text("""
+            SELECT order_item_id, variant_id, product_name_snapshot,
+                   variant_name_snapshot, sku_snapshot, quantity,
+                   unit_price_snapshot, line_total
+            FROM order_items
+            WHERE order_id = :order_id
+            ORDER BY created_at ASC
+        """),
+        {"order_id": order_id},
+    )
+    items = [OrderItemResponse(**dict(r)) for r in items_res.mappings().all()]
+
+    pay_res = await db.execute(
+        text("""
+            SELECT payment_id, order_id, payment_method, amount, status,
+                   external_reference, recorded_by, paid_at, created_at
+            FROM payments
+            WHERE order_id = :order_id
+            ORDER BY created_at ASC
+        """),
+        {"order_id": order_id},
+    )
+    payments = [PaymentResponse(**dict(r)) for r in pay_res.mappings().all()]
+
+    del_res = await db.execute(
+        text("""
+            SELECT delivery_id, order_id, status, handoff_method,
+                   courier_or_rider_details, agreed_fee, outreach_notes,
+                   managed_by, dispatched_at, delivered_at
+            FROM deliveries
+            WHERE order_id = :order_id
+        """),
+        {"order_id": order_id},
+    )
+    del_row = del_res.mappings().first()
+    delivery = DeliveryResponse(**dict(del_row)) if del_row else None
+
+    promo_res = await db.execute(
+        text("""
+            SELECT order_promotion_id, promotion_id, code_snapshot,
+                   discount_applied, applied_at
+            FROM order_promotions
+            WHERE order_id = :order_id
+            ORDER BY applied_at ASC
+            LIMIT 1
+        """),
+        {"order_id": order_id},
+    )
+    promo_row = promo_res.mappings().first()
+    applied_promotion = OrderPromotionResponse(**dict(promo_row)) if promo_row else None
+
+    return OrderResponse(
+        **dict(order_row),
+        items=items,
+        payments=payments,
+        delivery=delivery,
+        applied_promotion=applied_promotion,
+    )
+
+
+async def record_order_payment(
+    db: AsyncSession,
+    order_id: UUID,
+    payload: PaymentRecordCreate,
+    recorded_by: UUID,
+) -> PaymentResponse:
+    order_res = await db.execute(
+        text("SELECT order_id, total_amount, status FROM orders WHERE order_id = :order_id FOR UPDATE"),
+        {"order_id": order_id},
+    )
+    order_row = order_res.mappings().first()
+    if not order_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found.")
+
+    paid_at = datetime.now(timezone.utc) if payload.status == "completed" else None
+    pay_res = await db.execute(
+        text("""
+            INSERT INTO payments (
+                order_id, payment_method, amount, status,
+                external_reference, recorded_by, paid_at
+            )
+            VALUES (
+                :order_id, :payment_method, :amount, :status,
+                :external_reference, :recorded_by, :paid_at
+            )
+            RETURNING payment_id, order_id, payment_method, amount, status,
+                      external_reference, recorded_by, paid_at, created_at
+        """),
+        {
+            "order_id": order_id,
+            "payment_method": payload.payment_method,
+            "amount": Decimal(payload.amount),
+            "status": payload.status,
+            "external_reference": payload.external_reference,
+            "recorded_by": recorded_by,
+            "paid_at": paid_at,
+        },
+    )
+    payment = PaymentResponse(**dict(pay_res.mappings().one()))
+
+    # Automatically promote order from pending_payment to paid once completed payments cover total_amount
+    if payload.status == "completed" and order_row["status"] == "pending_payment":
+        sum_res = await db.execute(
+            text("""
+                SELECT COALESCE(SUM(amount), 0) AS total_paid
+                FROM payments
+                WHERE order_id = :order_id AND status = 'completed'
+            """),
+            {"order_id": order_id},
+        )
+        total_paid = sum_res.scalar_one()
+        if total_paid >= order_row["total_amount"]:
+            await db.execute(
+                text("UPDATE orders SET status = 'paid', updated_at = NOW() WHERE order_id = :order_id"),
+                {"order_id": order_id},
+            )
+
+    await db.commit()
+    return payment
+
+
+async def update_order_delivery(
+    db: AsyncSession,
+    order_id: UUID,
+    payload: DeliveryUpdate,
+    managed_by: UUID,
+) -> DeliveryResponse:
+    del_res = await db.execute(
+        text("SELECT * FROM deliveries WHERE order_id = :order_id FOR UPDATE"),
+        {"order_id": order_id},
+    )
+    existing = del_res.mappings().first()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Delivery record not found.")
+
+    now = datetime.now(timezone.utc)
+    dispatched_at = existing["dispatched_at"]
+    delivered_at = existing["delivered_at"]
+
+    if payload.status == "dispatched" and dispatched_at is None:
+        dispatched_at = now
+    if payload.status == "delivered":
+        if dispatched_at is None:
+            dispatched_at = now
+        if delivered_at is None:
+            delivered_at = now
+
+    upd_res = await db.execute(
+        text("""
+            UPDATE deliveries
+            SET status = :status,
+                handoff_method = COALESCE(:handoff_method, handoff_method),
+                courier_or_rider_details = COALESCE(:courier_or_rider_details, courier_or_rider_details),
+                agreed_fee = COALESCE(:agreed_fee, agreed_fee),
+                outreach_notes = COALESCE(:outreach_notes, outreach_notes),
+                managed_by = :managed_by,
+                dispatched_at = :dispatched_at,
+                delivered_at = :delivered_at,
+                updated_at = NOW()
+            WHERE order_id = :order_id
+            RETURNING delivery_id, order_id, status, handoff_method,
+                      courier_or_rider_details, agreed_fee, outreach_notes,
+                      managed_by, dispatched_at, delivered_at
+        """),
+        {
+            "order_id": order_id,
+            "status": payload.status,
+            "handoff_method": payload.handoff_method,
+            "courier_or_rider_details": payload.courier_or_rider_details,
+            "agreed_fee": Decimal(payload.agreed_fee) if payload.agreed_fee is not None else None,
+            "outreach_notes": payload.outreach_notes,
+            "managed_by": managed_by,
+            "dispatched_at": dispatched_at,
+            "delivered_at": delivered_at,
+        },
+    )
+    updated = DeliveryResponse(**dict(upd_res.mappings().one()))
+
+    # Sync parent order fulfillment status when dispatched or delivered
+    if payload.status == "dispatched":
+        await db.execute(
+            text("UPDATE orders SET status = 'out_for_delivery', updated_at = NOW() WHERE order_id = :order_id"),
+            {"order_id": order_id},
+        )
+    elif payload.status == "delivered":
+        await db.execute(
+            text("UPDATE orders SET status = 'completed', updated_at = NOW() WHERE order_id = :order_id"),
+            {"order_id": order_id},
+        )
+    await db.commit()
+    return updated

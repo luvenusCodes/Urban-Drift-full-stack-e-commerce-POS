@@ -1,0 +1,104 @@
+import { apiClient } from "./client";
+import type { Order, PromotionValidateResponse } from "../types/api";
+
+export interface CreateOrderItemPayload {
+    variant_id: string;
+    quantity: number;
+}
+
+export interface CreateOrderPayload {
+    items: CreateOrderItemPayload[];
+    promo_code?: string;
+    shipping_address: string;
+    notes?: string;
+}
+
+export interface MpesaStkPushPayload {
+    order_id: string;
+    phone_number: string;
+}
+
+export interface MpesaStkPushResponse {
+    checkout_request_id?: string;
+    merchant_request_id?: string;
+    response_description?: string;
+    customer_message?: string;
+    status?: string;
+}
+
+export interface ReturnItemPayload {
+    order_item_id: string;
+    quantity_returned: number;
+    item_condition: "unopened" | "like_new" | "damaged";
+}
+
+export interface CreateReturnPayload {
+    items: ReturnItemPayload[];
+    reason: string;
+}
+
+function unwrapList<T>(data: unknown): T[] {
+    if (Array.isArray(data)) return data as T[];
+    if (data && typeof data === "object" && "items" in data) {
+        const items = (data as { items: unknown }).items;
+        if (Array.isArray(items)) return items as T[];
+    }
+    return [];
+}
+
+export function normalizeKenyanPhone(raw: string): string {
+    const digits = raw.replace(/\D/g, "");
+    if (digits.startsWith("254") && digits.length === 12) return digits;
+    if (digits.startsWith("0") && digits.length === 10) return `254${digits.slice(1)}`;
+    if ((digits.startsWith("7") || digits.startsWith("1")) && digits.length === 9) {
+        return `254${digits}`;
+    }
+    return digits;
+}
+
+export async function validatePromoCode(
+    code: string,
+    subtotal: number
+): Promise<PromotionValidateResponse> {
+    const { data } = await apiClient.post<PromotionValidateResponse>(
+        "/promotions/validate",
+        {
+            code: code.trim().toUpperCase(),
+            order_subtotal: subtotal,
+        }
+    );
+    return data;
+}
+
+export async function createOrder(payload: CreateOrderPayload): Promise<Order> {
+    const { data } = await apiClient.post<Order>("/orders", payload);
+    return data;
+}
+
+export async function initiateMpesaStkPush(
+    payload: MpesaStkPushPayload
+): Promise<MpesaStkPushResponse> {
+    const { data } = await apiClient.post<MpesaStkPushResponse>(
+        "/mpesa/stk-push",
+        payload
+    );
+    return data;
+}
+
+export async function fetchOrderById(orderId: string): Promise<Order> {
+    const { data } = await apiClient.get<Order>(`/orders/${orderId}`);
+    return data;
+}
+
+export async function fetchMyOrders(): Promise<Order[]> {
+    const { data } = await apiClient.get("/orders/my");
+    return unwrapList<Order>(data);
+}
+
+export async function submitOrderReturn(
+    orderId: string,
+    payload: CreateReturnPayload
+): Promise<unknown> {
+    const { data } = await apiClient.post(`/orders/${orderId}/returns`, payload);
+    return data;
+}

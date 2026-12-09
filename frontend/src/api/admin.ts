@@ -1,0 +1,162 @@
+import { apiClient } from "./client";
+import type { Order } from "../types/api";
+
+export interface ReturnRequestItem {
+    return_item_id?: string;
+    order_item_id: string;
+    product_name?: string;
+    sku?: string;
+    quantity_returned: number;
+    item_condition: string;
+}
+
+export interface OrderReturn {
+    return_id: string;
+    order_id: string;
+    order_number?: string;
+    status: string;
+    reason: string;
+    refund_amount?: string | number | null;
+    restocked?: boolean;
+    created_at: string;
+    items?: ReturnRequestItem[];
+}
+
+export interface ProcessReturnPayload {
+    status: "approved" | "rejected" | "refunded";
+    restock: boolean;
+    refund_amount?: number;
+    notes?: string;
+}
+
+export interface InventoryBatch {
+    batch_id: string;
+    variant_id: string;
+    product_name?: string;
+    sku?: string;
+    size?: string | null;
+    color?: string | null;
+    batch_code?: string | null;
+    initial_quantity: number;
+    remaining_quantity: number;
+    unit_cost: string | number;
+    received_at?: string;
+}
+
+export interface InventoryAdjustmentPayload {
+    variant_id: string;
+    batch_id: string;
+    quantity_delta: number;
+    reason: string;
+}
+
+export interface Promotion {
+    promotion_id: string;
+    code: string;
+    description?: string | null;
+    discount_type: "percentage" | "fixed_amount";
+    discount_value: string | number;
+    min_order_amount: string | number;
+    max_uses?: number | null;
+    current_uses: number;
+    is_active: boolean;
+    starts_at?: string | null;
+    expires_at?: string | null;
+}
+
+export interface CreatePromotionPayload {
+    code: string;
+    description?: string;
+    discount_type: "percentage" | "fixed_amount";
+    discount_value: number;
+    min_order_amount: number;
+    max_uses?: number | null;
+    is_active: boolean;
+}
+
+function unwrapList<T>(data: unknown): T[] {
+    if (Array.isArray(data)) return data as T[];
+    if (data && typeof data === "object" && "items" in data) {
+        const items = (data as { items: unknown }).items;
+        if (Array.isArray(items)) return items as T[];
+    }
+    return [];
+}
+
+// -- Orders & Returns ---
+export async function fetchAllOrders(status?: string): Promise<Order[]> {
+    const params = status && status !== "all" ? { status } : undefined;
+    const { data } = await apiClient.get("/orders", { params });
+    return unwrapList<Order>(data);
+}
+
+export async function updateOrderStatus(
+    orderId: string,
+    status: string
+): Promise<Order> {
+    const { data } = await apiClient.patch<Order>(`/orders/${orderId}/status`, {
+        status,
+    });
+    return data;
+}
+
+export async function fetchAllReturns(): Promise<OrderReturn[]> {
+    const { data } = await apiClient.get("/returns");
+    return unwrapList<OrderReturn>(data);
+}
+
+export async function processOrderReturn(
+    returnId: string,
+    payload: ProcessReturnPayload
+): Promise<OrderReturn> {
+    const { data } = await apiClient.post<OrderReturn>(
+        `/returns/${returnId}/process`,
+        payload
+    );
+    return data;
+}
+
+// -- Inventory Batches & Atomic Adjustments --
+export async function fetchInventoryBatches(): Promise<InventoryBatch[]> {
+    const { data } = await apiClient.get("/inventory/batches");
+    return unwrapList<InventoryBatch>(data).map((b) => ({
+        ...b,
+        initial_quantity: Number(b.initial_quantity ?? 0),
+        remaining_qunatity: Number(b.remaining_quantity ?? 0),
+        unit_cost: Number(b.unit_cost ?? 0),
+    }));
+}
+
+export async function adjustInventoryStock(
+    payload: InventoryAdjustmentPayload
+): Promise<unknown> {
+    const { data } = await apiClient.post("/inventory/adjustments", payload);
+    return data;
+}
+
+// -- Promotions --
+export async function fetchPromotions(): Promise<Promotion[]> {
+    const { data } = await apiClient.get("/promotions");
+    return unwrapList<Promotion>(data);
+}
+
+export async function createPromotion(
+    payload: CreatePromotionPayload
+): Promise<Promotion> {
+    const { data } = await apiClient.post<Promotion>("/promotion", {
+        ...payload,
+        code: payload.code.trim().toUpperCase(),
+    });
+    return data;
+}
+
+export async function togglePromotionStatus(
+    promotionId: string,
+    isActive: boolean
+): Promise<Promotion> {
+    const { data } = await apiClient.patch<Promotion>(
+        `/promotions/${promotionId}`,
+        { is_active: isActive }
+    );
+    return data;
+}
