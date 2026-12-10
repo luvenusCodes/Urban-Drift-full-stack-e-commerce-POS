@@ -24,6 +24,58 @@ def _generate_order_number() -> str:
     return f"UD-{stamp}-{suffix}"
 
 
+async def deduct_inventory_for_order(db: AsyncSession, order_id: UUID) -> None:
+    """Deducts FIFO inventory batches for all items in an order once it is paid."""
+    items_res = await db.execute(
+        text("""
+            SELECT variant_id, COALESCE(SUM(quantity), 0) AS needed_qty
+            FROM order_items
+            WHERE order_id = :order_id
+            GROUP BY variant_id
+        """),
+        {"order_id": order_id},
+    )
+    qty_by_variant = {
+        row["variant_id"]: int(row["needed_qty"]) for row in items_res.mappings().all()
+    }
+    if not qty_by_variant:
+        return
+
+    variant_ids = list(qty_by_variant.keys())
+    batch_res = await db.execute(
+        text("""
+            SELECT batch_id, variant_id, remaining_quantity, received_at
+            FROM inventory_batches
+            WHERE variant_id = ANY(:variant_ids)
+              AND remaining_quantity > 0
+            ORDER BY received_at ASC, batch_id ASC
+            FOR UPDATE
+        """),
+        {"variant_ids": variant_ids},
+    )
+    batches_by_variant: dict[UUID, list[dict[str, Any]]] = {}
+    for b in batch_res.mappings().all():
+        batches_by_variant.setdefault(b["variant_id"], []).append(dict(b))
+
+    for vid, needed_qty in qty_by_variant.items():
+        batches = batches_by_variant.get(vid, [])
+        remaining_to_allocate = needed_qty
+        for batch in batches:
+            if remaining_to_allocate == 0:
+                break
+            take = min(int(batch["remaining_quantity"]), remaining_to_allocate)
+            await db.execute(
+                text("""
+                    UPDATE inventory_batches
+                    SET remaining_quantity = remaining_quantity - :take,
+                        updated_at = NOW()
+                    WHERE batch_id = :batch_id
+                """),
+                {"take": take, "batch_id": batch["batch_id"]},
+            )
+            remaining_to_allocate -= take
+
+
 async def create_order_atomic(
     db: AsyncSession,
     payload: OrderCreate,
@@ -65,47 +117,29 @@ async def create_order_atomic(
                 detail=f"Variant {v['sku']} is not currently active for sale.",
             )
 
-    # 2. Lock FIFO inventory batches FOR UPDATE and deduct oldest batches first
-    batch_res = await db.execute(
+    # 2. Verify available stock without deducting yet (stock is deducted only once status = 'paid')
+    stock_res = await db.execute(
         text("""
-            SELECT batch_id, variant_id, remaining_quantity, unit_cost, received_at
+            SELECT variant_id, COALESCE(SUM(remaining_quantity), 0) AS total_avail
             FROM inventory_batches
             WHERE variant_id = ANY(:variant_ids)
               AND remaining_quantity > 0
-            ORDER BY received_at ASC, batch_id ASC
-            FOR UPDATE
+            GROUP BY variant_id
         """),
         {"variant_ids": variant_ids},
     )
-    batches_by_variant: dict[UUID, list[dict[str, Any]]] = {}
-    for b in batch_res.mappings().all():
-        batches_by_variant.setdefault(b["variant_id"], []).append(dict(b))
+    avail_by_variant = {
+        row["variant_id"]: int(row["total_avail"]) for row in stock_res.mappings().all()
+    }
 
     for vid, needed_qty in qty_by_variant.items():
-        batches = batches_by_variant.get(vid, [])
-        total_avail = sum(b["remaining_quantity"] for b in batches)
+        total_avail = avail_by_variant.get(vid, 0)
         if total_avail < needed_qty:
             sku = variants_map[vid]["sku"]
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Insufficient stock for SKU {sku}: requested {needed_qty}, available {total_avail}.",
             )
-
-        remaining_to_allocate = needed_qty
-        for batch in batches:
-            if remaining_to_allocate == 0:
-                break
-            take = min(batch["remaining_quantity"], remaining_to_allocate)
-            await db.execute(
-                text("""
-                    UPDATE inventory_batches
-                    SET remaining_quantity = remaining_quantity - :take,
-                        updated_at = NOW()
-                    WHERE batch_id = :batch_id
-                """),
-                {"take": take, "batch_id": batch["batch_id"]},
-            )
-            remaining_to_allocate -= take
 
     # 3. Compute subtotal & line snapshots
     subtotal = Decimal(0)
@@ -466,7 +500,7 @@ async def record_order_payment(
     )
     payment = PaymentResponse(**dict(pay_res.mappings().one()))
 
-    # Automatically promote order from pending_payment to paid once completed payments cover total_amount
+    # Promote order to paid and deduct FIFO stock once completed payments cover total_amount
     if payload.status == "completed" and order_row["status"] == "pending_payment":
         sum_res = await db.execute(
             text("""
@@ -482,6 +516,7 @@ async def record_order_payment(
                 text("UPDATE orders SET status = 'paid', updated_at = NOW() WHERE order_id = :order_id"),
                 {"order_id": order_id},
             )
+            await deduct_inventory_for_order(db, order_id)
 
     await db.commit()
     return payment

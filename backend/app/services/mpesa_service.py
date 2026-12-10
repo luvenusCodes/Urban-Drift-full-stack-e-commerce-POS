@@ -16,6 +16,7 @@ from app.schemas.mpesa import (
     normalize_kenyan_msisdn,
 )
 from app.services.notifications import notify_mpesa_receipt
+from app.services.order_service import deduct_inventory_for_order
 
 logger = logging.getLogger(__name__)
 
@@ -292,6 +293,7 @@ async def process_stk_callback_background(raw_payload: dict[str, Any]) -> None:
                                 """),
                                 {"order_id": payment["order_id"]},
                             )
+                            await deduct_inventory_for_order(db, payment["order_id"])
 
                     notification_payload = {
                         "customer_email": order["customer_email"] or "",

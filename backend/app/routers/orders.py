@@ -73,10 +73,13 @@ async def list_orders(
     if status_filter:
         sql += " WHERE status = :status"
         params["status"] = status_filter
+    else:
+        sql += " WHERE status IN ('paid', 'out_for_delivery', 'completed')"
     sql += " ORDER BY placed_at DESC LIMIT :limit"
 
     res = await db.execute(text(sql), params)
     return [OrderResponse(**dict(row)) for row in res.mappings().all()]
+
 
 @router.get("/my", response_model=list[OrderResponse])
 async def list_my_orders(
@@ -84,13 +87,14 @@ async def list_my_orders(
     db: AsyncSession = Depends(get_db),
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[OrderResponse]:
-    sql = """ 
+    sql = """
         SELECT order_id, order_number, channel, customer_name, customer_email,
-                customer_phone, delivery_town_or_county, delivery_notes, status,
-                subtotal_amount, discount_amount, delivery_fee, total_amount,
-                notes, created_by, placed_at
+               customer_phone, delivery_town_or_county, delivery_notes, status,
+               subtotal_amount, discount_amount, delivery_fee, total_amount,
+               notes, created_by, placed_at
         FROM orders
-        WHERE customer_email = :email OR created_by = :user_id
+        WHERE (customer_email = :email OR created_by = :user_id)
+          AND status IN ('paid', 'out_for_delivery', 'completed')
         ORDER BY placed_at DESC
         LIMIT :limit
     """
@@ -103,6 +107,7 @@ async def list_my_orders(
         },
     )
     return [OrderResponse(**dict(row)) for row in res.mappings().all()]
+
 
 @router.get("/{order_id}", response_model=OrderResponse)
 async def get_order(
