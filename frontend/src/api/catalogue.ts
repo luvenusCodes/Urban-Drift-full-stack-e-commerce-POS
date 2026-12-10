@@ -40,8 +40,12 @@ export async function fetchProducts(params?: {
 }
 
 export async function fetchProductById(productId: string): Promise<Product> {
-    const { data } = await apiClient.get<Product>(`/catalogue/products/${productId}`);
-    return normalizeProduct(data);
+    const products = await fetchProducts();
+    const match = products.find((p) => p.product_id === productId);
+    if (!match) {
+        throw new Error("Product not found.");
+    }
+    return match;
 }
 
 export async function fetchCategories(): Promise<Category[]> {
