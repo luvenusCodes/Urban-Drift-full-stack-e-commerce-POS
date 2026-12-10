@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Check, ShoppingBag, AlertCircle } from "lucide-react";
+import { AlertCircle, ArrowLeft, Check, ShoppingBag } from "lucide-react";
 import { fetchProductById, formatKES } from "../../api/catalogue";
 import type { Product, ProductVariant } from "../../types/api";
 import { useCart } from "../../context/CartContext";
@@ -92,68 +92,76 @@ export function ProductDetailPage() {
     }
 
     return (
-        <div className="min-h-screen bg-zinc-950 text-zinc-100">
+        <div className="min-h-screen bg-white text-zinc-900">
             <StorefrontNavbar />
 
-            <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+            <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
                 <Link
                     to="/"
-                    className="inline-flex items-center gap-1.5 text-sm text-zinc-400 transition hover:text-white"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-500 transition hover:text-zinc-950"
                 >
                     <ArrowLeft className="h-4 w-4" />
-                    Back to catalogue
+                    Back to collection
                 </Link>
 
                 {loading ? (
-                    <div className="mt-6 h-96 animate-pulse rounded-2xl border border-zinc-800 bg-zinc-900/60" />
+                    <div className="mt-6 h-96 animate-pulse rounded-2xl bg-[#F6F5F2]" />
                 ) : error || !product ? (
-                    <div className="mt-6 flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300">
-                        <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+                    <div className="mt-6 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                        <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
                         <span>{error || "Product not found."}</span>
                     </div>
                 ) : (
-                    <div className="mt-6 grid gap-8 md:grid-cols-2">
-                        <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900">
+                    <div className="mt-6 grid gap-10 md:grid-cols-2">
+                        <div className="overflow-hidden rounded-2xl bg-[#F6F5F2]">
                             {product.image_url ? (
                                 <img
                                     src={product.image_url}
                                     alt={product.name}
-                                    className="h-full max-h-120 w-full object-cover"
+                                    className="aspect-3/4 w-full object-cover"
                                 />
                             ) : (
-                                <div className="flex aspect-square items-center justify-center text-sm uppercase tracking-widest text-zinc-500">
-                                    Urban Drift
+                                <div className="flex aspect-3/4 flex-col items-center justify-center p-8 text-center">
+                                    <span
+                                        style={{ fontFamily: "'Cinzel', Georgia, serif" }}
+                                        className="text-xl font-bold tracking-[0.2em] text-zinc-400"
+                                    >
+                                        URBAN DRIFT
+                                    </span>
+                                    <span className="mt-1 text-xs uppercase tracking-widest text-zinc-400">
+                                        {product.category_name}
+                                    </span>
                                 </div>
                             )}
                         </div>
 
-                        <div className="flex flex-col justify-between">
+                        <div className="flex flex-col justify-between py-2">
                             <div>
                                 {product.category_name && (
-                                    <span className="text-xs font-semibold uppercase tracking-wider text-amber-400">
+                                    <span className="text-xs font-bold uppercase tracking-[0.2em] text-zinc-400">
                                         {product.category_name}
                                     </span>
                                 )}
-                                <h1 className="mt-1 text-3xl font-bold text-white">
+                                <h1 className="mt-2 text-3xl font-extrabold tracking-tight text-zinc-950">
                                     {product.name}
                                 </h1>
-                                <p className="mt-3 text-2xl font-extrabold text-amber-400">
+                                <p className="mt-3 text-2xl font-extrabold text-zinc-900">
                                     {selectedVariant
                                         ? formatKES(selectedVariant.effective_price)
                                         : "Unavailable"}
                                 </p>
 
                                 {product.description && (
-                                    <p className="mt-4 text-sm leading-relaxed text-zinc-300">
+                                    <p className="mt-5 text-sm leading-relaxed text-zinc-600">
                                         {product.description}
                                     </p>
                                 )}
 
-                                <div className="mt-6">
-                                    <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                                        Select Variant
+                                <div className="mt-8">
+                                    <label className="block text-xs font-bold uppercase tracking-wider text-zinc-500">
+                                        Select Size / Variant
                                     </label>
-                                    <div className="mt-2.5 flex flex-wrap gap-2.5">
+                                    <div className="mt-3 flex flex-wrap gap-2.5">
                                         {product.variants
                                             .filter((v) => v.is_active)
                                             .map((variant) => {
@@ -167,11 +175,11 @@ export function ProductDetailPage() {
                                                         key={variant.variant_id}
                                                         type="button"
                                                         onClick={() => handleSelectVariant(variant)}
-                                                        className={`rounded-lg border px-3.5 py-2 text-sm font-medium transition ${isSelected
-                                                            ? "border-amber-400 bg-amber-400/15 text-amber-300"
+                                                        className={`rounded-lg border px-4 py-2 text-xs font-semibold transition ${isSelected
+                                                            ? "border-zinc-950 bg-zinc-950 text-white"
                                                             : variant.available_stock > 0
-                                                                ? "border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-zinc-500"
-                                                                : "border-zinc-800 bg-zinc-900/40 text-zinc-500 line-through"
+                                                                ? "border-zinc-200 bg-white text-zinc-800 hover:border-zinc-900"
+                                                                : "border-zinc-200 bg-zinc-50 text-zinc-400 line-through"
                                                             }`}
                                                     >
                                                         {label}
@@ -182,14 +190,16 @@ export function ProductDetailPage() {
                                 </div>
 
                                 {selectedVariant && (
-                                    <div className="mt-4 flex items-center gap-3 text-xs text-zinc-400">
-                                        <span>SKU: {selectedVariant.sku}</span>
+                                    <div className="mt-4 flex items-center gap-3 text-xs text-zinc-500">
+                                        <span className="font-mono">
+                                            SKU: {selectedVariant.sku}
+                                        </span>
                                         <span>•</span>
                                         <span
                                             className={
                                                 selectedVariant.available_stock > 0
-                                                    ? "text-emerald-400"
-                                                    : "text-red-400"
+                                                    ? "font-semibold text-emerald-700"
+                                                    : "font-semibold text-red-600"
                                             }
                                         >
                                             {selectedVariant.available_stock > 0
@@ -199,8 +209,8 @@ export function ProductDetailPage() {
                                         {alreadyInCart > 0 && (
                                             <>
                                                 <span>•</span>
-                                                <span className="text-amber-400">
-                                                    {alreadyInCart} already in cart
+                                                <span className="font-semibold text-zinc-900">
+                                                    {alreadyInCart} in bag
                                                 </span>
                                             </>
                                         )}
@@ -208,18 +218,18 @@ export function ProductDetailPage() {
                                 )}
                             </div>
 
-                            <div className="mt-8 border-t border-zinc-800 pt-6">
+                            <div className="mt-8 border-t border-zinc-200 pt-6">
                                 <div className="flex items-center gap-4">
-                                    <div className="flex items-center rounded-lg border border-zinc-700 bg-zinc-900">
+                                    <div className="flex items-center rounded-lg border border-zinc-200 bg-[#F6F5F2]">
                                         <button
                                             type="button"
                                             disabled={quantity <= 1}
                                             onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                                            className="px-3.5 py-2 text-zinc-300 hover:text-white disabled:opacity-40"
+                                            className="px-3.5 py-2.5 text-zinc-700 hover:text-zinc-950 disabled:opacity-40"
                                         >
                                             −
                                         </button>
-                                        <span className="w-10 text-center text-sm font-semibold">
+                                        <span className="w-10 text-center text-sm font-bold text-zinc-950">
                                             {quantity}
                                         </span>
                                         <button
@@ -228,7 +238,7 @@ export function ProductDetailPage() {
                                             onClick={() =>
                                                 setQuantity((q) => Math.min(remainingAddable, q + 1))
                                             }
-                                            className="px-3.5 py-2 text-zinc-300 hover:text-white disabled:opacity-40"
+                                            className="px-3.5 py-2.5 text-zinc-700 hover:text-zinc-950 disabled:opacity-40"
                                         >
                                             +
                                         </button>
@@ -238,26 +248,26 @@ export function ProductDetailPage() {
                                         type="button"
                                         disabled={remainingAddable <= 0}
                                         onClick={handleAddToCart}
-                                        className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-amber-400 px-6 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+                                        className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-zinc-950 px-6 py-3 text-xs font-bold uppercase tracking-wider text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
                                     >
                                         <ShoppingBag className="h-4 w-4" />
                                         {remainingAddable <= 0
                                             ? "Max Stock Reached"
-                                            : "Add to Cart"}
+                                            : "Add to Bag"}
                                     </button>
                                 </div>
 
                                 {addedBanner && (
-                                    <div className="mt-4 flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-300">
+                                    <div className="mt-4 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
                                         <span className="inline-flex items-center gap-1.5">
-                                            <Check className="h-4 w-4" />
-                                            Added to your cart.
+                                            <Check className="h-4 w-4 text-emerald-600" />
+                                            Added to your shopping bag.
                                         </span>
                                         <Link
                                             to="/cart"
-                                            className="font-semibold underline hover:text-emerald-200"
+                                            className="font-bold underline hover:text-emerald-950"
                                         >
-                                            View Cart →
+                                            View Bag →
                                         </Link>
                                     </div>
                                 )}

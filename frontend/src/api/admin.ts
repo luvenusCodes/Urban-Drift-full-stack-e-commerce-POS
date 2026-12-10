@@ -1,5 +1,6 @@
 import { apiClient } from "./client";
-import type { Order } from "../types/api";
+import type { Order, Product, ProductVariant } from "../types/api";
+import type { Category } from "./catalogue";
 
 export interface ReturnRequestItem {
     return_item_id?: string;
@@ -33,6 +34,7 @@ export interface InventoryBatch {
     batch_id: string;
     variant_id: string;
     product_name?: string;
+    variant_name?: string;
     sku?: string;
     size?: string | null;
     color?: string | null;
@@ -40,6 +42,7 @@ export interface InventoryBatch {
     initial_quantity: number;
     remaining_quantity: number;
     unit_cost: string | number;
+    supplier_name?: string | null;
     received_at?: string;
 }
 
@@ -48,6 +51,40 @@ export interface InventoryAdjustmentPayload {
     batch_id: string;
     quantity_delta: number;
     reason: string;
+}
+
+export interface CreateCategoryPayload {
+    name: string;
+    slug: string;
+    description?: string;
+    display_order?: number;
+    is_active?: boolean;
+}
+
+export interface CreateProductPayload {
+    category_id: string;
+    name: string;
+    slug: string;
+    description?: string;
+    base_price: number;
+    status?: "draft" | "active" | "archived";
+    is_featured?: boolean;
+}
+
+export interface CreateVariantPayload {
+    sku: string;
+    variant_name: string;
+    price_override?: number | null;
+    barcode?: string | null;
+    is_active?: boolean;
+}
+
+export interface CreateStockBatchPayload {
+    variant_id: string;
+    batch_code: string;
+    unit_cost: number;
+    initial_quantity: number;
+    supplier_name?: string | null;
 }
 
 export interface Promotion {
@@ -81,6 +118,55 @@ function unwrapList<T>(data: unknown): T[] {
         if (Array.isArray(items)) return items as T[];
     }
     return [];
+}
+
+// -- Catalogue Creation (Owner / Staff with products:write) ---
+export async function fetchAdminProducts(): Promise<Product[]> {
+    const { data } = await apiClient.get("/catalogue/products", {
+        params: { include_non_active: true },
+    });
+    return unwrapList<Product>(data);
+}
+
+export async function createCategory(
+    payload: CreateCategoryPayload
+): Promise<Category> {
+    const { data } = await apiClient.post<Category>(
+        "/catalogue/categories",
+        payload
+    );
+    return data;
+}
+
+export async function createProduct(
+    payload: CreateProductPayload
+): Promise<Product> {
+    const { data } = await apiClient.post<Product>(
+        "/catalogue/products",
+        payload
+    );
+    return data;
+}
+
+export async function createProductVariant(
+    productId: string,
+    payload: CreateVariantPayload
+): Promise<ProductVariant> {
+    const { data } = await apiClient.post<ProductVariant>(
+        `/catalogue/products/${productId}/variants`,
+        payload
+    );
+    return data;
+}
+
+export async function receiveStockBatch(
+    payload: CreateStockBatchPayload
+): Promise<InventoryBatch> {
+    const { data } = await apiClient.post<InventoryBatch>(
+        "/inventory/batches",
+        payload
+    );
+    return data;
 }
 
 // -- Orders & Returns ---
@@ -122,7 +208,7 @@ export async function fetchInventoryBatches(): Promise<InventoryBatch[]> {
     return unwrapList<InventoryBatch>(data).map((b) => ({
         ...b,
         initial_quantity: Number(b.initial_quantity ?? 0),
-        remaining_qunatity: Number(b.remaining_quantity ?? 0),
+        remaining_quantity: Number(b.remaining_quantity ?? 0),
         unit_cost: Number(b.unit_cost ?? 0),
     }));
 }

@@ -129,33 +129,33 @@ export function ExpensesPage() {
             <div className="mx-auto max-w-6xl">
                 <div className="flex flex-wrap items-end justify-between gap-4">
                     <div>
-                        <h1 className="text-2xl font-bold text-white">
+                        <h1 className="text-2xl font-extrabold tracking-tight text-zinc-950">
                             Operating Expenses
                         </h1>
-                        <p className="mt-1 text-sm text-zinc-400">
+                        <p className="mt-1 text-xs text-zinc-500">
                             Log store operating expenses and audit non-voided spend.
                         </p>
                     </div>
-                    <div className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-right">
-                        <span className="block text-xs uppercase tracking-wider text-zinc-400">
+                    <div className="rounded-2xl border border-zinc-200/70 bg-white px-5 py-3 text-right shadow-2xs">
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">
                             Active Recorded Spend
                         </span>
-                        <span className="text-lg font-extrabold text-amber-400">
+                        <span className="text-lg font-extrabold text-[#3B5BFD]">
                             {formatKES(activeTotal)}
                         </span>
                     </div>
                 </div>
 
                 {feedback && (
-                    <div className="mt-4 flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300">
-                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                    <div className="mt-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
                         <span>{feedback}</span>
                     </div>
                 )}
 
                 {error && (
-                    <div className="mt-4 flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
-                        <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+                    <div className="mt-4 flex items-center gap-2 rounded-2xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                        <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
                         <span>{error}</span>
                     </div>
                 )}
@@ -163,18 +163,20 @@ export function ExpensesPage() {
                 {/* Record Expense Form */}
                 <form
                     onSubmit={handleRecordExpense}
-                    className="mt-6 rounded-xl border border-zinc-800 bg-zinc-900/70 p-5"
+                    className="mt-6 rounded-2xl border border-zinc-200/70 bg-white p-6 shadow-2xs"
                 >
-                    <h2 className="text-sm font-bold uppercase tracking-wider text-zinc-300">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-500">
                         Record New Expense
                     </h2>
                     <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
                         <div>
-                            <label className="block text-xs text-zinc-400">Category</label>
+                            <label className="block text-xs font-medium text-zinc-600">
+                                Category
+                            </label>
                             <select
                                 value={category}
                                 onChange={(e) => setCategory(e.target.value)}
-                                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs capitalize text-white"
+                                className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-2.5 py-2 text-xs capitalize text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
                             >
                                 {EXPENSE_CATEGORIES.map((cat) => (
                                     <option key={cat} value={cat}>
@@ -185,19 +187,21 @@ export function ExpensesPage() {
                         </div>
 
                         <div className="lg:col-span-2">
-                            <label className="block text-xs text-zinc-400">Description</label>
+                            <label className="block text-xs font-medium text-zinc-600">
+                                Description
+                            </label>
                             <input
                                 type="text"
                                 required
                                 value={description}
                                 onChange={(e) => setDescription(e.target.value)}
                                 placeholder="e.g., Branded mailer bags & tissue paper"
-                                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white"
+                                className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
                             />
                         </div>
 
                         <div>
-                            <label className="block text-xs text-zinc-400">
+                            <label className="block text-xs font-medium text-zinc-600">
                                 Amount (KES)
                             </label>
                             <input
@@ -208,25 +212,27 @@ export function ExpensesPage() {
                                 value={amount}
                                 onChange={(e) => setAmount(e.target.value)}
                                 placeholder="2500"
-                                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white"
+                                className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
                             />
                         </div>
 
                         <div>
-                            <label className="block text-xs text-zinc-400">Date</label>
+                            <label className="block text-xs font-medium text-zinc-600">
+                                Date
+                            </label>
                             <input
                                 type="date"
                                 required
                                 value={expenseDate}
                                 onChange={(e) => setExpenseDate(e.target.value)}
-                                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white"
+                                className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
                             />
                         </div>
                     </div>
 
                     <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-2">
-                            <label className="text-xs text-zinc-400">
+                            <label className="text-xs font-medium text-zinc-500">
                                 Receipt / M-Pesa Ref (optional):
                             </label>
                             <input
@@ -234,14 +240,14 @@ export function ExpensesPage() {
                                 value={receiptRef}
                                 onChange={(e) => setReceiptRef(e.target.value)}
                                 placeholder="e.g., SL89K2M1P0"
-                                className="w-40 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs uppercase text-white"
+                                className="w-40 rounded-xl border border-zinc-200 bg-[#F4F5F9] px-2.5 py-1.5 text-xs uppercase text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
                             />
                         </div>
 
                         <button
                             type="submit"
                             disabled={submitting}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-300 disabled:opacity-50"
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                         >
                             <Plus className="h-3.5 w-3.5" />
                             {submitting ? "Saving..." : "Record Expense"}
@@ -250,23 +256,23 @@ export function ExpensesPage() {
                 </form>
 
                 {/* Expenses Table */}
-                <div className="mt-6 overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-900/70">
+                <div className="mt-6 overflow-x-auto rounded-2xl border border-zinc-200/70 bg-white shadow-2xs">
                     <table className="w-full text-left text-sm">
-                        <thead className="border-b border-zinc-800 bg-zinc-900 text-xs uppercase text-zinc-400">
+                        <thead className="border-b border-zinc-100 bg-zinc-50/70 text-[11px] font-bold uppercase tracking-wider text-zinc-400">
                             <tr>
-                                <th className="px-4 py-3">Date</th>
-                                <th className="px-4 py-3">Category</th>
-                                <th className="px-4 py-3">Description</th>
-                                <th className="px-4 py-3">Amount</th>
-                                <th className="px-4 py-3 text-right">Status / Action</th>
+                                <th className="px-5 py-3.5">Date</th>
+                                <th className="px-5 py-3.5">Category</th>
+                                <th className="px-5 py-3.5">Description</th>
+                                <th className="px-5 py-3.5">Amount</th>
+                                <th className="px-5 py-3.5 text-right">Status / Action</th>
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-zinc-800">
+                        <tbody className="divide-y divide-zinc-100">
                             {loading ? (
                                 <tr>
                                     <td
                                         colSpan={5}
-                                        className="px-4 py-8 text-center text-zinc-400"
+                                        className="px-5 py-8 text-center text-zinc-400"
                                     >
                                         Loading expenses...
                                     </td>
@@ -275,7 +281,7 @@ export function ExpensesPage() {
                                 <tr>
                                     <td
                                         colSpan={5}
-                                        className="px-4 py-8 text-center text-zinc-400"
+                                        className="px-5 py-8 text-center text-zinc-400"
                                     >
                                         No operating expenses recorded yet.
                                     </td>
@@ -293,45 +299,51 @@ export function ExpensesPage() {
                                             key={expense.expense_id}
                                             className={
                                                 isVoided
-                                                    ? "bg-zinc-950/50 text-zinc-500"
-                                                    : "hover:bg-zinc-900"
+                                                    ? "bg-zinc-50/70 text-zinc-400"
+                                                    : "hover:bg-[#F4F5F9]/60"
                                             }
                                         >
-                                            <td className="px-4 py-3 text-xs">
+                                            <td className="px-5 py-3.5 text-xs text-zinc-500">
                                                 {expense.expense_date || "—"}
                                             </td>
-                                            <td className="px-4 py-3 text-xs capitalize">
+                                            <td className="px-5 py-3.5 text-xs capitalize text-zinc-700">
                                                 <span className="inline-flex items-center gap-1.5">
-                                                    <Receipt className="h-3.5 w-3.5 text-zinc-500" />
+                                                    <Receipt className="h-3.5 w-3.5 text-zinc-400" />
                                                     {categoryLabel}
                                                 </span>
                                             </td>
-                                            <td className="px-4 py-3">
+                                            <td className="px-5 py-3.5">
                                                 <span
-                                                    className={isVoided ? "line-through" : "text-white"}
+                                                    className={
+                                                        isVoided
+                                                            ? "line-through text-zinc-400"
+                                                            : "font-medium text-zinc-900"
+                                                    }
                                                 >
                                                     {expense.description}
                                                 </span>
                                                 {expense.receipt_reference && (
-                                                    <span className="ml-2 font-mono text-xs text-zinc-500">
+                                                    <span className="ml-2 font-mono text-xs text-zinc-400">
                                                         [{expense.receipt_reference}]
                                                     </span>
                                                 )}
                                                 {isVoided && expense.void_reason && (
-                                                    <p className="text-xs text-red-400/80">
+                                                    <p className="text-xs text-rose-600">
                                                         Void reason: {expense.void_reason}
                                                     </p>
                                                 )}
                                             </td>
                                             <td
-                                                className={`px-4 py-3 font-semibold ${isVoided ? "line-through" : "text-white"
+                                                className={`px-5 py-3.5 font-bold ${isVoided
+                                                        ? "line-through text-zinc-400"
+                                                        : "text-zinc-950"
                                                     }`}
                                             >
                                                 {formatKES(expense.amount)}
                                             </td>
-                                            <td className="px-4 py-3 text-right">
+                                            <td className="px-5 py-3.5 text-right">
                                                 {isVoided ? (
-                                                    <span className="rounded-full bg-red-500/15 px-2.5 py-0.5 text-xs font-medium text-red-400">
+                                                    <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-bold text-rose-700">
                                                         Voided
                                                     </span>
                                                 ) : canVoid ? (
@@ -341,13 +353,13 @@ export function ExpensesPage() {
                                                             setVoidTarget(expense);
                                                             setVoidReason("");
                                                         }}
-                                                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:border-red-400 hover:text-red-300"
+                                                        className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 bg-white px-2.5 py-1 text-xs font-semibold text-zinc-600 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700"
                                                     >
                                                         <Ban className="h-3 w-3" />
                                                         Void
                                                     </button>
                                                 ) : (
-                                                    <span className="text-xs text-emerald-400">
+                                                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
                                                         Active
                                                     </span>
                                                 )}
@@ -362,15 +374,17 @@ export function ExpensesPage() {
 
                 {/* Void Confirmation Modal */}
                 {voidTarget && (
-                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4">
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
                         <form
                             onSubmit={handleConfirmVoid}
-                            className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+                            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl"
                         >
-                            <h2 className="text-lg font-bold text-white">Void Expense</h2>
-                            <p className="mt-1 text-xs text-zinc-400">
+                            <h2 className="text-lg font-extrabold text-zinc-950">
+                                Void Expense
+                            </h2>
+                            <p className="mt-1 text-xs text-zinc-600">
                                 Voiding{" "}
-                                <strong className="text-zinc-200">
+                                <strong className="text-zinc-900">
                                     {voidTarget.description}
                                 </strong>{" "}
                                 ({formatKES(voidTarget.amount)}) removes it from Monthly P&L
@@ -378,7 +392,7 @@ export function ExpensesPage() {
                             </p>
 
                             <div className="mt-4">
-                                <label className="block text-xs font-medium text-zinc-400">
+                                <label className="block text-xs font-semibold text-zinc-700">
                                     Void Reason (Required)
                                 </label>
                                 <input
@@ -387,7 +401,7 @@ export function ExpensesPage() {
                                     value={voidReason}
                                     onChange={(e) => setVoidReason(e.target.value)}
                                     placeholder="e.g., Duplicate entry or cancelled supplier invoice"
-                                    className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white focus:border-red-400 focus:outline-none"
+                                    className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900 focus:border-rose-500 focus:bg-white focus:outline-none"
                                 />
                             </div>
 
@@ -395,14 +409,14 @@ export function ExpensesPage() {
                                 <button
                                     type="button"
                                     onClick={() => setVoidTarget(null)}
-                                    className="rounded-lg border border-zinc-700 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+                                    className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
                                 >
                                     Cancel
                                 </button>
                                 <button
                                     type="submit"
                                     disabled={voiding || !voidReason.trim()}
-                                    className="rounded-lg bg-red-500 px-4 py-2 text-xs font-semibold text-white hover:bg-red-400 disabled:opacity-50"
+                                    className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
                                 >
                                     {voiding ? "Voiding..." : "Confirm Void"}
                                 </button>

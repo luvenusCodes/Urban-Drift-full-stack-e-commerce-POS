@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react";
 import { AlertCircle, CheckCircle2, RotateCcw } from "lucide-react";
 import {
     fetchAllOrders,
@@ -31,7 +31,6 @@ export function OrdersReturnsPage() {
     const [error, setError] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<string | null>(null);
 
-    // Return processing modal state
     const [selectedReturn, setSelectedReturn] = useState<OrderReturn | null>(
         null
     );
@@ -122,19 +121,21 @@ export function OrdersReturnsPage() {
             <div className="mx-auto max-w-6xl">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                        <h1 className="text-2xl font-bold text-white">Orders & Returns</h1>
-                        <p className="mt-1 text-sm text-zinc-400">
+                        <h1 className="text-2xl font-extrabold tracking-tight text-zinc-950">
+                            Orders & Returns
+                        </h1>
+                        <p className="mt-1 text-xs text-zinc-500">
                             Manage order fulfillment stages, restocks, and customer refunds.
                         </p>
                     </div>
 
-                    <div className="flex rounded-lg border border-zinc-800 bg-zinc-900 p-1 text-xs font-semibold">
+                    <div className="flex rounded-2xl border border-zinc-200/80 bg-white p-1 text-xs font-semibold shadow-2xs">
                         <button
                             type="button"
                             onClick={() => setActiveTab("orders")}
-                            className={`rounded-md px-3.5 py-1.5 transition ${activeTab === "orders"
-                                ? "bg-amber-400 text-zinc-950"
-                                : "text-zinc-300 hover:text-white"
+                            className={`rounded-xl px-4 py-1.5 transition ${activeTab === "orders"
+                                    ? "bg-[#3B5BFD] text-white"
+                                    : "text-zinc-600 hover:text-zinc-950"
                                 }`}
                         >
                             Orders ({orders.length})
@@ -142,9 +143,9 @@ export function OrdersReturnsPage() {
                         <button
                             type="button"
                             onClick={() => setActiveTab("returns")}
-                            className={`rounded-md px-3.5 py-1.5 transition ${activeTab === "returns"
-                                ? "bg-amber-400 text-zinc-950"
-                                : "text-zinc-300 hover:text-white"
+                            className={`rounded-xl px-4 py-1.5 transition ${activeTab === "returns"
+                                    ? "bg-[#3B5BFD] text-white"
+                                    : "text-zinc-600 hover:text-zinc-950"
                                 }`}
                         >
                             Returns ({returnsList.length})
@@ -153,15 +154,15 @@ export function OrdersReturnsPage() {
                 </div>
 
                 {feedback && (
-                    <div className="mt-4 flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300">
-                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                    <div className="mt-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
                         <span>{feedback}</span>
                     </div>
                 )}
 
                 {error && (
-                    <div className="mt-4 flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
-                        <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+                    <div className="mt-4 flex items-center gap-2 rounded-2xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                        <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
                         <span>{error}</span>
                     </div>
                 )}
@@ -174,9 +175,9 @@ export function OrdersReturnsPage() {
                                     key={st}
                                     type="button"
                                     onClick={() => setStatusFilter(st)}
-                                    className={`rounded-full px-3 py-1 text-xs font-medium capitalize transition ${statusFilter === st
-                                        ? "bg-amber-400 text-zinc-950"
-                                        : "border border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700"
+                                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold capitalize transition ${statusFilter === st
+                                            ? "bg-[#3B5BFD] text-white"
+                                            : "border border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300"
                                         }`}
                                 >
                                     {st.replace("_", " ")}
@@ -184,52 +185,63 @@ export function OrdersReturnsPage() {
                             ))}
                         </div>
 
-                        <div className="overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-900/70">
+                        <div className="overflow-x-auto rounded-2xl border border-zinc-200/70 bg-white shadow-2xs">
                             <table className="w-full text-left text-sm">
-                                <thead className="border-b border-zinc-800 bg-zinc-900 text-xs uppercase text-zinc-400">
+                                <thead className="border-b border-zinc-100 bg-zinc-50/70 text-[11px] font-bold uppercase tracking-wider text-zinc-400">
                                     <tr>
-                                        <th className="px-4 py-3">Order #</th>
-                                        <th className="px-4 py-3">Date</th>
-                                        <th className="px-4 py-3">Items</th>
-                                        <th className="px-4 py-3">Total</th>
-                                        <th className="px-4 py-3">Status</th>
+                                        <th className="px-5 py-3.5">Order #</th>
+                                        <th className="px-5 py-3.5">Date</th>
+                                        <th className="px-5 py-3.5">Items</th>
+                                        <th className="px-5 py-3.5">Total</th>
+                                        <th className="px-5 py-3.5">Status</th>
                                     </tr>
                                 </thead>
-                                <tbody className="divide-y divide-zinc-800">
+                                <tbody className="divide-y divide-zinc-100">
                                     {loading ? (
                                         <tr>
-                                            <td colSpan={5} className="px-4 py-8 text-center text-zinc-400">
+                                            <td
+                                                colSpan={5}
+                                                className="px-5 py-8 text-center text-zinc-400"
+                                            >
                                                 Loading orders...
                                             </td>
                                         </tr>
                                     ) : orders.length === 0 ? (
                                         <tr>
-                                            <td colSpan={5} className="px-4 py-8 text-center text-zinc-400">
+                                            <td
+                                                colSpan={5}
+                                                className="px-5 py-8 text-center text-zinc-400"
+                                            >
                                                 No orders match the current filter.
                                             </td>
                                         </tr>
                                     ) : (
                                         orders.map((order) => (
-                                            <tr key={order.order_id} className="hover:bg-zinc-900">
-                                                <td className="px-4 py-3 font-mono font-semibold text-amber-400">
+                                            <tr
+                                                key={order.order_id}
+                                                className="hover:bg-[#F4F5F9]/60"
+                                            >
+                                                <td className="px-5 py-3.5 font-mono font-bold text-[#3B5BFD]">
                                                     {order.order_number}
                                                 </td>
-                                                <td className="px-4 py-3 text-xs text-zinc-400">
-                                                    {new Date(order.created_at).toLocaleDateString("en-KE")}
+                                                <td className="px-5 py-3.5 text-xs text-zinc-500">
+                                                    {new Date(order.created_at).toLocaleDateString(
+                                                        "en-KE"
+                                                    )}
                                                 </td>
-                                                <td className="px-4 py-3 text-xs text-zinc-300">
+                                                <td className="px-5 py-3.5 text-xs text-zinc-600">
                                                     {order.items?.length ?? 0} line(s)
                                                 </td>
-                                                <td className="px-4 py-3 font-semibold text-white">
+                                                <td className="px-5 py-3.5 font-bold text-zinc-950">
                                                     {formatKES(order.total_amount)}
                                                 </td>
-                                                <td className="px-4 py-3">
+                                                <td className="px-5 py-3.5">
                                                     <select
                                                         value={order.status}
                                                         onChange={(e) =>
                                                             handleStatusChange(order.order_id, e.target.value)
                                                         }
-                                                        className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs font-medium text-zinc-200 focus:border-amber-400 focus:outline-none"
+                                                        className="rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 text-xs font-semibold text-zinc-800 focus:border-[#3B5BFD] focus:outline-none"
                                                     >
                                                         {ORDER_STATUSES.filter((s) => s !== "all").map(
                                                             (st) => (
@@ -248,53 +260,60 @@ export function OrdersReturnsPage() {
                         </div>
                     </div>
                 ) : (
-                    <div className="mt-6 overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-900/70">
+                    <div className="mt-6 overflow-x-auto rounded-2xl border border-zinc-200/70 bg-white shadow-2xs">
                         <table className="w-full text-left text-sm">
-                            <thead className="border-b border-zinc-800 bg-zinc-900 text-xs uppercase text-zinc-400">
+                            <thead className="border-b border-zinc-100 bg-zinc-50/70 text-[11px] font-bold uppercase tracking-wider text-zinc-400">
                                 <tr>
-                                    <th className="px-4 py-3">Return ID</th>
-                                    <th className="px-4 py-3">Order</th>
-                                    <th className="px-4 py-3">Reason</th>
-                                    <th className="px-4 py-3">Status</th>
-                                    <th className="px-4 py-3 text-right">Action</th>
+                                    <th className="px-5 py-3.5">Return ID</th>
+                                    <th className="px-5 py-3.5">Order</th>
+                                    <th className="px-5 py-3.5">Reason</th>
+                                    <th className="px-5 py-3.5">Status</th>
+                                    <th className="px-5 py-3.5 text-right">Action</th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-zinc-800">
+                            <tbody className="divide-y divide-zinc-100">
                                 {returnsList.length === 0 ? (
                                     <tr>
-                                        <td colSpan={5} className="px-4 py-8 text-center text-zinc-400">
+                                        <td
+                                            colSpan={5}
+                                            className="px-5 py-8 text-center text-zinc-400"
+                                        >
                                             No return requests recorded.
                                         </td>
                                     </tr>
                                 ) : (
                                     returnsList.map((ret) => (
-                                        <tr key={ret.return_id} className="hover:bg-zinc-900">
-                                            <td className="px-4 py-3 font-mono text-xs text-zinc-300">
+                                        <tr
+                                            key={ret.return_id}
+                                            className="hover:bg-[#F4F5F9]/60"
+                                        >
+                                            <td className="px-5 py-3.5 font-mono text-xs text-zinc-500">
                                                 {ret.return_id.slice(0, 8)}…
                                             </td>
-                                            <td className="px-4 py-3 font-mono text-xs text-amber-400">
+                                            <td className="px-5 py-3.5 font-mono text-xs font-bold text-[#3B5BFD]">
                                                 {ret.order_number || ret.order_id.slice(0, 8)}
                                             </td>
-                                            <td className="px-4 py-3 text-xs text-zinc-300">
+                                            <td className="px-5 py-3.5 text-xs text-zinc-700">
                                                 {ret.reason}
                                             </td>
-                                            <td className="px-4 py-3">
-                                                <span className="rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-0.5 text-xs uppercase text-zinc-200">
+                                            <td className="px-5 py-3.5">
+                                                <span className="rounded-full bg-[#F4F5F9] px-2.5 py-1 text-[11px] font-bold uppercase text-zinc-700">
                                                     {ret.status}
                                                 </span>
                                             </td>
-                                            <td className="px-4 py-3 text-right">
-                                                {ret.status === "pending" || ret.status === "requested" ? (
+                                            <td className="px-5 py-3.5 text-right">
+                                                {ret.status === "pending" ||
+                                                    ret.status === "requested" ? (
                                                     <button
                                                         type="button"
                                                         onClick={() => openProcessModal(ret)}
-                                                        className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-3 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-300"
+                                                        className="inline-flex items-center gap-1 rounded-xl bg-[#3B5BFD] px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
                                                     >
                                                         <RotateCcw className="h-3.5 w-3.5" />
                                                         Process
                                                     </button>
                                                 ) : (
-                                                    <span className="text-xs text-zinc-500">
+                                                    <span className="text-xs text-zinc-400">
                                                         {ret.refund_amount
                                                             ? `Refunded ${formatKES(ret.refund_amount)}`
                                                             : "Completed"}
@@ -309,23 +328,22 @@ export function OrdersReturnsPage() {
                     </div>
                 )}
 
-                {/* Process Return Modal */}
                 {selectedReturn && (
-                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4">
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
                         <form
                             onSubmit={handleProcessReturn}
-                            className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+                            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl"
                         >
-                            <h2 className="text-lg font-bold text-white">
+                            <h2 className="text-lg font-extrabold text-zinc-950">
                                 Process Return Request
                             </h2>
-                            <p className="mt-1 text-xs text-zinc-400">
+                            <p className="mt-1 text-xs text-zinc-500">
                                 Reason: {selectedReturn.reason}
                             </p>
 
                             <div className="mt-4 space-y-4">
                                 <div>
-                                    <label className="block text-xs font-medium text-zinc-400">
+                                    <label className="block text-xs font-semibold text-zinc-700">
                                         Decision
                                     </label>
                                     <select
@@ -335,7 +353,7 @@ export function OrdersReturnsPage() {
                                                 e.target.value as "refunded" | "rejected"
                                             )
                                         }
-                                        className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
                                     >
                                         <option value="refunded">Approve & Issue Refund</option>
                                         <option value="rejected">Reject Return</option>
@@ -345,7 +363,7 @@ export function OrdersReturnsPage() {
                                 {decisionStatus === "refunded" && (
                                     <>
                                         <div>
-                                            <label className="block text-xs font-medium text-zinc-400">
+                                            <label className="block text-xs font-semibold text-zinc-700">
                                                 Refund Amount (KES)
                                             </label>
                                             <input
@@ -356,16 +374,16 @@ export function OrdersReturnsPage() {
                                                 value={refundAmount}
                                                 onChange={(e) => setRefundAmount(e.target.value)}
                                                 placeholder="e.g., 2880"
-                                                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                                                className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
                                             />
                                         </div>
 
-                                        <label className="flex items-center gap-2.5 text-sm text-zinc-200">
+                                        <label className="flex items-center gap-2.5 text-sm text-zinc-700">
                                             <input
                                                 type="checkbox"
                                                 checked={restockItems}
                                                 onChange={(e) => setRestockItems(e.target.checked)}
-                                                className="h-4 w-4 rounded border-zinc-700 accent-amber-400"
+                                                className="h-4 w-4 rounded border-zinc-300 accent-[#3B5BFD]"
                                             />
                                             <span>Restock returned units back into inventory</span>
                                         </label>
@@ -377,14 +395,14 @@ export function OrdersReturnsPage() {
                                 <button
                                     type="button"
                                     onClick={() => setSelectedReturn(null)}
-                                    className="rounded-lg border border-zinc-700 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+                                    className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
                                 >
                                     Cancel
                                 </button>
                                 <button
                                     type="submit"
                                     disabled={processingReturn}
-                                    className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-300 disabled:opacity-50"
+                                    className="rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                                 >
                                     {processingReturn ? "Saving..." : "Confirm Decision"}
                                 </button>

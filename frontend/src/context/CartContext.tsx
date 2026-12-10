@@ -26,7 +26,7 @@ interface CartContextValue {
     totalItems: number;
     subtotal: number;
     addItem: (item: Omit<CartItem, "quantity">, quantity?: number) => void;
-    updateQuantity: (variantId: string, qunatity: number) => void;
+    updateQuantity: (variantId: string, quantity: number) => void;
     removeItem: (variantId: string) => void;
     clearCart: () => void;
 }
@@ -106,7 +106,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }, []);
 
     const totalItems = useMemo(
-        () => items.reduce((sum, item) => sum + item.unit_price * item.quantity, 0),
+        () => items.reduce((sum, item) => sum + item.quantity, 0),
         [items]
     );
 

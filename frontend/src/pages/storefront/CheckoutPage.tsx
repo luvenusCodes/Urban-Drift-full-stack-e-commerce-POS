@@ -1,584 +1,447 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useState, type FormEvent } from "react";
+import { Navigate, useNavigate } from "react-router-dom";
 import {
     AlertCircle,
     CheckCircle2,
-    Loader2,
-    Phone,
-    RefreshCw,
+    CreditCard,
+    Lock,
+    Smartphone,
+    Store,
     Tag,
-    X,
+    Truck,
 } from "lucide-react";
-import { useCart } from "../../context/CartContext";
 import { useAuth } from "../../context/AuthContext";
+import { useCart } from "../../context/CartContext";
 import { formatKES } from "../../api/catalogue";
 import {
     createOrder,
-    fetchOrderById,
     initiateMpesaStkPush,
     normalizeKenyanPhone,
     validatePromoCode,
 } from "../../api/orders";
-import type { Order, PromotionValidateResponse } from "../../types/api";
+import type { PromotionValidateResponse } from "../../types/api";
 import { StorefrontNavbar } from "../../components/layout/StorefrontNavbar";
 
-const PAID_STATUSES = new Set(["paid", "processing", "shipped", "delivered"]);
+type PaymentProvider = "mpesa" | "airtel_money" | "card";
+
+const PAYMENT_OPTIONS: Array<{
+    id: PaymentProvider;
+    title: string;
+    subtitle: string;
+    badge: string;
+}> = [
+        {
+            id: "mpesa",
+            title: "M-Pesa Express Prompt",
+            subtitle: "Instant STK push to your Safaricom phone",
+            badge: "Instant",
+        },
+        {
+            id: "airtel_money",
+            title: "Airtel Money",
+            subtitle: "Pay via Airtel Money mobile wallet",
+            badge: "Mobile Money",
+        },
+        {
+            id: "card",
+            title: "Visa / Mastercard",
+            subtitle: "Pay securely at pickup or via card link",
+            badge: "Card",
+        },
+    ];
 
 export function CheckoutPage() {
-    const { items, subtotal, clearCart } = useCart();
     const { user } = useAuth();
+    const { items, subtotal, clearCart } = useCart();
     const navigate = useNavigate();
 
     const [customerName, setCustomerName] = useState(user?.full_name ?? "");
-    const [customerEmail, setCustomerEmail] = useState(user?.email ?? "");
-    const [handoffMethod, setHandoffMethod] = useState<"delivery" | "shop_pickup">(
-        "delivery"
-    );
-    const [shippingAddress, setShippingAddress] = useState("");
+    const [phoneNumber, setPhoneNumber] = useState(user?.phone_number ?? "");
+    const [handoffMethod, setHandoffMethod] = useState<
+        "delivery" | "shop_pickup"
+    >("delivery");
+    const [deliveryTown, setDeliveryTown] = useState("");
     const [notes, setNotes] = useState("");
-    const [phoneInput, setPhoneInput] = useState(user?.phone_number ?? "");
+    const [paymentProvider, setPaymentProvider] =
+        useState<PaymentProvider>("mpesa");
 
-    // Promo state
     const [promoInput, setPromoInput] = useState("");
     const [appliedPromo, setAppliedPromo] =
         useState<PromotionValidateResponse | null>(null);
     const [promoLoading, setPromoLoading] = useState(false);
     const [promoError, setPromoError] = useState<string | null>(null);
 
-    // Order & STK Push state
-    const [activeOrder, setActiveOrder] = useState<Order | null>(null);
     const [submitting, setSubmitting] = useState(false);
-    const [checkoutError, setCheckoutError] = useState<string | null>(null);
-    const [stkMessage, setStkMessage] = useState<string | null>(null);
-    const [polling, setPolling] = useState(false);
-    const [pollTimedOut, setPollTimedOut] = useState(false);
+    const [error, setError] = useState<string | null>(null);
 
-    const pollTimerRef = useRef<number | null>(null);
+    if (items.length === 0) {
+        return <Navigate to="/cart" replace />;
+    }
 
     const discountAmount = appliedPromo
         ? Number(appliedPromo.discount_applied ?? 0)
         : 0;
-    const finalTotal = Math.max(0, subtotal - discountAmount);
-
-    useEffect(() => {
-        if (user) {
-            setCustomerName((prev) => prev || user.full_name || "");
-            setCustomerEmail((prev) => prev || user.email || "");
-            setPhoneInput((prev) => prev || user.phone_number || "");
-        }
-    }, [user]);
-
-    useEffect(() => {
-        return () => {
-            if (pollTimerRef.current) {
-                window.clearInterval(pollTimerRef.current);
-            }
-        };
-    }, []);
+    const finalTotal = appliedPromo
+        ? Math.max(0, Number(appliedPromo.final_subtotal ?? subtotal - discountAmount))
+        : Math.max(0, subtotal);
 
     async function handleApplyPromo() {
         if (!promoInput.trim()) return;
         setPromoLoading(true);
         setPromoError(null);
         try {
-            const result = await validatePromoCode(promoInput, subtotal);
-            if (!result.valid) {
-                setPromoError("Promo code is not valid for this order.");
+            const res = await validatePromoCode(promoInput.trim(), subtotal);
+            if (!res.valid) {
                 setAppliedPromo(null);
+                setPromoError("Promo code is not valid for this order.");
             } else {
-                setAppliedPromo(result);
+                setAppliedPromo(res);
             }
         } catch (err) {
             setAppliedPromo(null);
             setPromoError(
-                err instanceof Error ? err.message : "Could not apply promo code."
+                err instanceof Error ? err.message : "Invalid promo code."
             );
         } finally {
             setPromoLoading(false);
         }
     }
 
-    function handleRemovePromo() {
-        setAppliedPromo(null);
-        setPromoInput("");
-        setPromoError(null);
-    }
-
-    function startPaymentPolling(orderId: string) {
-        if (pollTimerRef.current) {
-            window.clearInterval(pollTimerRef.current);
-        }
-        setPolling(true);
-        setPollTimedOut(false);
-
-        let attempts = 0;
-        const maxAttempts = 20; // 20 * 3s = 60 seconds
-
-        pollTimerRef.current = window.setInterval(async () => {
-            attempts += 1;
-            try {
-                const latest = await fetchOrderById(orderId);
-                setActiveOrder(latest);
-
-                if (PAID_STATUSES.has(latest.status)) {
-                    if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
-                    setPolling(false);
-                    clearCart();
-                } else if (latest.status === "cancelled" || latest.status === "failed") {
-                    if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
-                    setPolling(false);
-                } else if (attempts >= maxAttempts) {
-                    if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
-                    setPolling(false);
-                    setPollTimedOut(true);
-                }
-            } catch {
-                if (attempts >= maxAttempts) {
-                    if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
-                    setPolling(false);
-                    setPollTimedOut(true);
-                }
-            }
-        }, 3000);
-    }
-
-    async function handleManualRefreshStatus() {
-        if (!activeOrder) return;
-        setPolling(true);
-        try {
-            const latest = await fetchOrderById(activeOrder.order_id);
-            setActiveOrder(latest);
-            if (PAID_STATUSES.has(latest.status)) {
-                clearCart();
-                setPollTimedOut(false);
-            }
-        } finally {
-            setPolling(false);
-        }
-    }
-
-    async function handlePlaceOrderAndPay(e: FormEvent) {
+    async function handlePlaceOrder(e: FormEvent) {
         e.preventDefault();
-        setCheckoutError(null);
+        setError(null);
 
-        if (!customerName.trim()) {
-            setCheckoutError("Please enter your full name.");
+        const normalizedPhone = normalizeKenyanPhone(phoneNumber);
+        if (!normalizedPhone || normalizedPhone.length < 12) {
+            setError("Enter a valid Kenyan phone number (e.g., 0712345678).");
             return;
         }
-
-        const normalizedPhone = normalizeKenyanPhone(phoneInput);
-        if (!/^254(7|1)\d{8}$/.test(normalizedPhone)) {
-            setCheckoutError(
-                "Enter a valid Kenyan mobile number (e.g., 0712345678 or 254712345678)."
-            );
-            return;
-        }
-
-        if (handoffMethod === "delivery" && !shippingAddress.trim()) {
-            setCheckoutError("Please enter a delivery town or address.");
+        if (handoffMethod === "delivery" && !deliveryTown.trim()) {
+            setError("Enter your delivery town, estate, or address.");
             return;
         }
 
         setSubmitting(true);
         try {
-            const order =
-                activeOrder ??
-                (await createOrder({
-                    channel: "online",
-                    customer_name: customerName.trim(),
-                    customer_email: customerEmail.trim() || undefined,
-                    customer_phone: normalizedPhone,
-                    delivery_town_or_county:
-                        handoffMethod === "delivery"
-                            ? shippingAddress.trim()
-                            : "Nairobi (Shop Pickup)",
-                    delivery_notes: notes.trim() || undefined,
-                    promo_code: appliedPromo?.code,
-                    discount_amount: discountAmount,
-                    delivery_fee: 0,
-                    handoff_method: handoffMethod,
-                    notes: notes.trim() || undefined,
-                    items: items.map((i) => ({
-                        variant_id: i.variant_id,
-                        quantity: i.quantity,
-                    })),
-                }));
-
-            setActiveOrder(order);
-
-            const amountToCharge = Math.max(
-                1,
-                Math.round(Number(order.total_amount ?? finalTotal))
-            );
-
-            const stkRes = await initiateMpesaStkPush({
-                order_id: order.order_id,
-                phone_number: normalizedPhone,
-                amount: amountToCharge,
+            const order = await createOrder({
+                channel: "online",
+                customer_name: customerName.trim() || user?.full_name || "Customer",
+                customer_email: user?.email,
+                customer_phone: normalizedPhone,
+                handoff_method: handoffMethod,
+                delivery_town_or_county:
+                    handoffMethod === "delivery" ? deliveryTown.trim() : undefined,
+                delivery_notes: notes.trim() || undefined,
+                promo_code: appliedPromo?.code,
+                discount_amount: discountAmount > 0 ? discountAmount : undefined,
+                notes:
+                    paymentProvider !== "mpesa"
+                        ? `Preferred payment: ${paymentProvider}${notes.trim() ? ` | ${notes.trim()}` : ""}`
+                        : notes.trim() || undefined,
+                items: items.map((i) => ({
+                    variant_id: i.variant_id,
+                    quantity: i.quantity,
+                })),
             });
 
-            setStkMessage(
-                stkRes.customer_message ||
-                "M-Pesa prompt sent to your phone. Enter your PIN to complete payment."
-            );
-            startPaymentPolling(order.order_id);
+            if (paymentProvider === "mpesa") {
+                await initiateMpesaStkPush({
+                    order_id: order.order_id,
+                    phone_number: normalizedPhone,
+                    amount: finalTotal,
+                });
+            }
+
+            clearCart();
+            navigate("/orders", {
+                state: { justOrderedNumber: order.order_number },
+            });
         } catch (err) {
-            setCheckoutError(
-                err instanceof Error ? err.message : "Failed to initiate checkout."
+            setError(
+                err instanceof Error ? err.message : "Checkout failed. Please retry."
             );
         } finally {
             setSubmitting(false);
         }
     }
 
-    const isPaid = activeOrder ? PAID_STATUSES.has(activeOrder.status) : false;
-
-    if (items.length === 0 && !activeOrder) {
-        return (
-            <div className="min-h-screen bg-zinc-950 text-zinc-100">
-                <StorefrontNavbar />
-                <main className="mx-auto max-w-3xl px-4 py-16 text-center">
-                    <h1 className="text-xl font-bold text-white">Nothing to check out</h1>
-                    <p className="mt-2 text-sm text-zinc-400">
-                        Add items to your cart before proceeding to checkout.
-                    </p>
-                    <Link
-                        to="/"
-                        className="mt-5 inline-block rounded-lg bg-amber-400 px-5 py-2 text-sm font-semibold text-zinc-950"
-                    >
-                        Back to Shop
-                    </Link>
-                </main>
-            </div>
-        );
-    }
-
     return (
-        <div className="min-h-screen bg-zinc-950 text-zinc-100">
+        <div className="min-h-screen bg-white text-zinc-900">
             <StorefrontNavbar />
 
-            <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-                <h1 className="text-2xl font-bold text-white">Checkout</h1>
+            <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+                <h1 className="text-2xl font-extrabold tracking-tight text-zinc-950">
+                    Checkout
+                </h1>
+                <p className="mt-1 text-xs text-zinc-500">
+                    Confirm delivery details, review your order summary, and select a
+                    payment method.
+                </p>
 
-                {isPaid && activeOrder ? (
-                    <div className="mt-6 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-8 text-center">
-                        <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" />
-                        <h2 className="mt-3 text-2xl font-bold text-white">
-                            Payment Confirmed
-                        </h2>
-                        <p className="mt-1 text-sm text-zinc-300">
-                            Order{" "}
-                            <span className="font-mono font-semibold text-amber-400">
-                                {activeOrder.order_number}
-                            </span>{" "}
-                            ({formatKES(activeOrder.total_amount)}) is confirmed and being
-                            prepared.
-                        </p>
-                        <div className="mt-6 flex justify-center gap-3">
-                            <button
-                                type="button"
-                                onClick={() => navigate("/orders")}
-                                className="rounded-lg bg-amber-400 px-5 py-2.5 text-sm font-semibold text-zinc-950 hover:bg-amber-300"
-                            >
-                                View My Orders
-                            </button>
-                            <Link
-                                to="/"
-                                className="rounded-lg border border-zinc-700 px-5 py-2.5 text-sm text-zinc-200 hover:bg-zinc-900"
-                            >
-                                Continue Shopping
-                            </Link>
-                        </div>
+                {error && (
+                    <div className="mt-4 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-700">
+                        <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+                        <span>{error}</span>
                     </div>
-                ) : (
-                    <div className="mt-6 grid gap-8 lg:grid-cols-3">
-                        <form
-                            onSubmit={handlePlaceOrderAndPay}
-                            className="space-y-6 lg:col-span-2"
-                        >
-                            {checkoutError && (
-                                <div className="flex items-start gap-2.5 rounded-lg border border-red-500/30 bg-red-500/10 p-3.5 text-sm text-red-300">
-                                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-                                    <span>{checkoutError}</span>
-                                </div>
-                            )}
+                )}
 
-                            <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
-                                <h2 className="text-base font-bold text-white">
-                                    1. Customer & Delivery Details
-                                </h2>
-                                <div className="mt-4 space-y-4">
-                                    <div className="grid gap-4 sm:grid-cols-2">
-                                        <div>
-                                            <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
-                                                Full Name
-                                            </label>
-                                            <input
-                                                type="text"
-                                                required
-                                                disabled={Boolean(activeOrder)}
-                                                value={customerName}
-                                                onChange={(e) => setCustomerName(e.target.value)}
-                                                placeholder="e.g., Jane Doe"
-                                                className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none disabled:opacity-60"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
-                                                Email (Optional)
-                                            </label>
-                                            <input
-                                                type="email"
-                                                disabled={Boolean(activeOrder)}
-                                                value={customerEmail}
-                                                onChange={(e) => setCustomerEmail(e.target.value)}
-                                                placeholder="jane@example.com"
-                                                className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none disabled:opacity-60"
-                                            />
-                                        </div>
-                                    </div>
+                <form
+                    onSubmit={handlePlaceOrder}
+                    className="mt-8 grid gap-8 lg:grid-cols-12"
+                >
+                    <div className="space-y-6 lg:col-span-7">
+                        <div className="rounded-2xl border border-zinc-200 bg-white p-6">
+                            <h2 className="text-sm font-extrabold uppercase tracking-wider text-zinc-950">
+                                Delivery & Contact Details
+                            </h2>
 
+                            <div className="mt-4 grid grid-cols-2 gap-3">
+                                <button
+                                    type="button"
+                                    onClick={() => setHandoffMethod("delivery")}
+                                    className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-bold transition ${handoffMethod === "delivery"
+                                            ? "border-zinc-950 bg-zinc-950 text-white"
+                                            : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
+                                        }`}
+                                >
+                                    <Truck className="h-4 w-4" />
+                                    Rider / Courier Delivery
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setHandoffMethod("shop_pickup")}
+                                    className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-bold transition ${handoffMethod === "shop_pickup"
+                                            ? "border-zinc-950 bg-zinc-950 text-white"
+                                            : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
+                                        }`}
+                                >
+                                    <Store className="h-4 w-4" />
+                                    In-Store Pickup
+                                </button>
+                            </div>
+
+                            <div className="mt-4 space-y-4">
+                                <div className="grid gap-4 sm:grid-cols-2">
                                     <div>
-                                        <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
-                                            Handoff Method
-                                        </label>
-                                        <div className="mt-1.5 flex gap-3">
-                                            <button
-                                                type="button"
-                                                disabled={Boolean(activeOrder)}
-                                                onClick={() => setHandoffMethod("delivery")}
-                                                className={`flex-1 rounded-lg border px-3 py-2 text-xs font-semibold transition ${handoffMethod === "delivery"
-                                                        ? "border-amber-400 bg-amber-400/15 text-amber-300"
-                                                        : "border-zinc-700 bg-zinc-950 text-zinc-400 hover:border-zinc-600"
-                                                    }`}
-                                            >
-                                                Rider / Courier Delivery
-                                            </button>
-                                            <button
-                                                type="button"
-                                                disabled={Boolean(activeOrder)}
-                                                onClick={() => setHandoffMethod("shop_pickup")}
-                                                className={`flex-1 rounded-lg border px-3 py-2 text-xs font-semibold transition ${handoffMethod === "shop_pickup"
-                                                        ? "border-amber-400 bg-amber-400/15 text-amber-300"
-                                                        : "border-zinc-700 bg-zinc-950 text-zinc-400 hover:border-zinc-600"
-                                                    }`}
-                                            >
-                                                Shop Pickup
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    {handoffMethod === "delivery" && (
-                                        <div>
-                                            <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
-                                                Town / County & Delivery Address
-                                            </label>
-                                            <textarea
-                                                rows={2}
-                                                required
-                                                disabled={Boolean(activeOrder)}
-                                                value={shippingAddress}
-                                                onChange={(e) => setShippingAddress(e.target.value)}
-                                                placeholder="e.g., Kilimani, Wood Avenue, Apt 4B, Nairobi"
-                                                className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none disabled:opacity-60"
-                                            />
-                                        </div>
-                                    )}
-
-                                    <div>
-                                        <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
-                                            Delivery Notes (Optional)
+                                        <label className="block text-xs font-semibold text-zinc-700">
+                                            Full Name
                                         </label>
                                         <input
                                             type="text"
-                                            disabled={Boolean(activeOrder)}
-                                            value={notes}
-                                            onChange={(e) => setNotes(e.target.value)}
-                                            placeholder="Landmark or rider instructions"
-                                            className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none disabled:opacity-60"
+                                            required
+                                            value={customerName}
+                                            onChange={(e) => setCustomerName(e.target.value)}
+                                            placeholder="Your full name"
+                                            className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3.5 py-2.5 text-sm text-zinc-950 placeholder-zinc-400 focus:border-zinc-950 focus:bg-white focus:outline-none"
                                         />
                                     </div>
-                                </div>
-                            </div>
-
-                            <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
-                                <h2 className="text-base font-bold text-white">
-                                    2. M-Pesa Express Payment
-                                </h2>
-                                <p className="mt-1 text-xs text-zinc-400">
-                                    We will send an STK Push prompt to your Safaricom number.
-                                </p>
-
-                                <div className="mt-4">
-                                    <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
-                                        M-Pesa Phone Number
-                                    </label>
-                                    <div className="relative mt-1.5 max-w-sm">
-                                        <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                                    <div>
+                                        <label className="block text-xs font-semibold text-zinc-700">
+                                            Phone Number (M-Pesa / Rider)
+                                        </label>
                                         <input
                                             type="tel"
                                             required
-                                            value={phoneInput}
-                                            onChange={(e) => setPhoneInput(e.target.value)}
-                                            placeholder="0712 345 678"
-                                            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 py-2.5 pl-10 pr-3 text-sm text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none"
+                                            value={phoneNumber}
+                                            onChange={(e) => setPhoneNumber(e.target.value)}
+                                            placeholder="0712345678"
+                                            className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3.5 py-2.5 text-sm text-zinc-950 placeholder-zinc-400 focus:border-zinc-950 focus:bg-white focus:outline-none"
                                         />
                                     </div>
                                 </div>
 
-                                {stkMessage && (
-                                    <div className="mt-4 rounded-lg border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-200">
-                                        <div className="flex items-center gap-2 font-semibold">
-                                            {polling ? (
-                                                <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
-                                            ) : (
-                                                <Phone className="h-4 w-4 text-amber-400" />
-                                            )}
-                                            <span>
-                                                {polling
-                                                    ? "Waiting for M-Pesa PIN confirmation..."
-                                                    : "Prompt Dispatched"}
-                                            </span>
-                                        </div>
-                                        <p className="mt-1 text-xs text-amber-100/80">
-                                            {stkMessage}
-                                        </p>
-
-                                        {activeOrder && (
-                                            <div className="mt-3 flex flex-wrap items-center gap-3">
-                                                <span className="text-xs text-zinc-300">
-                                                    Order:{" "}
-                                                    <strong className="font-mono">
-                                                        {activeOrder.order_number}
-                                                    </strong>{" "}
-                                                    ({activeOrder.status})
-                                                </span>
-                                                <button
-                                                    type="button"
-                                                    onClick={handleManualRefreshStatus}
-                                                    className="inline-flex items-center gap-1 rounded border border-amber-400/40 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-400/10"
-                                                >
-                                                    <RefreshCw className="h-3 w-3" />
-                                                    Check Status
-                                                </button>
-                                            </div>
-                                        )}
-
-                                        {pollTimedOut && (
-                                            <p className="mt-2 text-xs text-zinc-300">
-                                                Still awaiting confirmation. If you already entered your
-                                                PIN, click <strong>Check Status</strong> or resend the
-                                                prompt below.
-                                            </p>
-                                        )}
+                                {handoffMethod === "delivery" && (
+                                    <div>
+                                        <label className="block text-xs font-semibold text-zinc-700">
+                                            Delivery Town / Estate / Street
+                                        </label>
+                                        <textarea
+                                            required
+                                            rows={2}
+                                            value={deliveryTown}
+                                            onChange={(e) => setDeliveryTown(e.target.value)}
+                                            placeholder="e.g., Kilimani, Argwings Kodhek Rd, Apt 4B"
+                                            className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3.5 py-2.5 text-sm text-zinc-950 placeholder-zinc-400 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                                        />
                                     </div>
                                 )}
 
-                                <button
-                                    type="submit"
-                                    disabled={submitting || polling}
-                                    className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-5 py-3 text-sm font-bold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
-                                >
-                                    {submitting
-                                        ? "Sending M-Pesa Prompt..."
-                                        : activeOrder
-                                            ? `Resend M-Pesa Prompt (${formatKES(
-                                                activeOrder.total_amount
-                                            )})`
-                                            : `Pay ${formatKES(finalTotal)} with M-Pesa`}
-                                </button>
-                            </div>
-                        </form>
-
-                        {/* Right column: Promo Code + Summary */}
-                        <div className="h-fit space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/80 p-6">
-                            <h2 className="text-base font-bold text-white">Order Summary</h2>
-
-                            <div className="space-y-2 border-b border-zinc-800 pb-4 text-xs text-zinc-300">
-                                {items.map((item) => (
-                                    <div
-                                        key={item.variant_id}
-                                        className="flex items-start justify-between gap-2"
-                                    >
-                                        <span>
-                                            {item.quantity} × {item.product_name}
-                                        </span>
-                                        <span className="font-medium text-white">
-                                            {formatKES(item.unit_price * item.quantity)}
-                                        </span>
-                                    </div>
-                                ))}
-                            </div>
-
-                            {!activeOrder && (
-                                <div className="border-b border-zinc-800 pb-4">
-                                    <label className="block text-xs font-medium text-zinc-400">
-                                        Promo Code
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Delivery Instructions (Optional)
                                     </label>
-                                    {appliedPromo ? (
-                                        <div className="mt-2 flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-                                            <span className="inline-flex items-center gap-1.5 font-semibold">
-                                                <Tag className="h-3.5 w-3.5" />
-                                                {appliedPromo.code} (−{formatKES(discountAmount)})
-                                            </span>
-                                            <button
-                                                type="button"
-                                                onClick={handleRemovePromo}
-                                                className="text-emerald-200 hover:text-white"
-                                            >
-                                                <X className="h-3.5 w-3.5" />
-                                            </button>
-                                        </div>
-                                    ) : (
-                                        <div className="mt-1.5 flex gap-2">
-                                            <input
-                                                type="text"
-                                                value={promoInput}
-                                                onChange={(e) =>
-                                                    setPromoInput(e.target.value.toUpperCase())
-                                                }
-                                                placeholder="DRIFT10"
-                                                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs uppercase text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none"
-                                            />
-                                            <button
-                                                type="button"
-                                                disabled={promoLoading || !promoInput.trim()}
-                                                onClick={handleApplyPromo}
-                                                className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-700 disabled:opacity-50"
-                                            >
-                                                {promoLoading ? "..." : "Apply"}
-                                            </button>
-                                        </div>
-                                    )}
-                                    {promoError && (
-                                        <p className="mt-1.5 text-xs text-red-400">{promoError}</p>
-                                    )}
-                                </div>
-                            )}
-
-                            <div className="space-y-1.5 text-sm">
-                                <div className="flex justify-between text-zinc-400">
-                                    <span>Subtotal</span>
-                                    <span className="text-white">{formatKES(subtotal)}</span>
-                                </div>
-                                {discountAmount > 0 && (
-                                    <div className="flex justify-between text-emerald-400">
-                                        <span>Discount ({appliedPromo?.code})</span>
-                                        <span>−{formatKES(discountAmount)}</span>
-                                    </div>
-                                )}
-                                <div className="flex justify-between border-t border-zinc-800 pt-2.5 text-base font-bold text-white">
-                                    <span>Total</span>
-                                    <span className="text-amber-400">
-                                        {formatKES(
-                                            activeOrder ? activeOrder.total_amount : finalTotal
-                                        )}
-                                    </span>
+                                    <input
+                                        type="text"
+                                        value={notes}
+                                        onChange={(e) => setNotes(e.target.value)}
+                                        placeholder="Gate code, preferred delivery window..."
+                                        className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3.5 py-2.5 text-sm text-zinc-950 placeholder-zinc-400 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                                    />
                                 </div>
                             </div>
                         </div>
+
+                        <div className="rounded-2xl border border-zinc-200 bg-white p-6">
+                            <label className="block text-xs font-extrabold uppercase tracking-wider text-zinc-950">
+                                Promo Code
+                            </label>
+                            <div className="mt-3 flex gap-2">
+                                <div className="relative flex-1">
+                                    <Tag className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+                                    <input
+                                        type="text"
+                                        value={promoInput}
+                                        onChange={(e) =>
+                                            setPromoInput(e.target.value.toUpperCase())
+                                        }
+                                        placeholder="ENTER CODE (E.G. DRIFT10)"
+                                        className="w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] py-2 pl-9 pr-3 text-sm uppercase text-zinc-950 placeholder-zinc-400 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                                    />
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={promoLoading || !promoInput.trim()}
+                                    onClick={handleApplyPromo}
+                                    className="rounded-lg border border-zinc-950 bg-white px-4 py-2 text-xs font-bold uppercase tracking-wider text-zinc-950 hover:bg-zinc-950 hover:text-white disabled:opacity-40"
+                                >
+                                    {promoLoading ? "Checking..." : "Apply"}
+                                </button>
+                            </div>
+
+                            {promoError && (
+                                <p className="mt-2 text-xs text-red-600">{promoError}</p>
+                            )}
+                            {appliedPromo && (
+                                <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                    Code {appliedPromo.code} applied (−
+                                    {formatKES(discountAmount)})
+                                </p>
+                            )}
+                        </div>
                     </div>
-                )}
+
+                    <div className="space-y-6 lg:col-span-5">
+                        <div className="rounded-2xl border border-zinc-200 bg-[#F6F5F2] p-6">
+                            <h2 className="text-sm font-extrabold uppercase tracking-wider text-zinc-950">
+                                Order Summary
+                            </h2>
+
+                            <ul className="mt-4 divide-y divide-zinc-200 text-sm">
+                                {items.map((item) => (
+                                    <li
+                                        key={item.variant_id}
+                                        className="flex justify-between py-2.5"
+                                    >
+                                        <span className="text-zinc-700">
+                                            {item.product_name}{" "}
+                                            <span className="text-zinc-500">
+                                                × {item.quantity}
+                                            </span>
+                                        </span>
+                                        <span className="font-semibold text-zinc-950">
+                                            {formatKES(item.unit_price * item.quantity)}
+                                        </span>
+                                    </li>
+                                ))}
+                            </ul>
+
+                            <div className="mt-4 space-y-2 border-t border-zinc-200 pt-4 text-sm">
+                                <div className="flex justify-between text-zinc-600">
+                                    <span>Subtotal</span>
+                                    <span>{formatKES(subtotal)}</span>
+                                </div>
+                                {discountAmount > 0 && (
+                                    <div className="flex justify-between font-medium text-emerald-700">
+                                        <span>Promo Discount</span>
+                                        <span>−{formatKES(discountAmount)}</span>
+                                    </div>
+                                )}
+                                <div className="flex justify-between border-t border-zinc-200 pt-2 text-base font-extrabold text-zinc-950">
+                                    <span>Total Payable</span>
+                                    <span>{formatKES(finalTotal)}</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="rounded-2xl border border-zinc-200 bg-white p-6">
+                            <div className="flex items-center justify-between">
+                                <h2 className="text-sm font-extrabold uppercase tracking-wider text-zinc-950">
+                                    Payment Method
+                                </h2>
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500">
+                                    <Lock className="h-3 w-3 text-emerald-600" />
+                                    Encrypted
+                                </span>
+                            </div>
+
+                            <div className="mt-4 space-y-2.5">
+                                {PAYMENT_OPTIONS.map((option) => {
+                                    const selected = paymentProvider === option.id;
+                                    const Icon =
+                                        option.id === "card" ? CreditCard : Smartphone;
+
+                                    return (
+                                        <label
+                                            key={option.id}
+                                            className={`flex cursor-pointer items-center gap-3.5 rounded-xl border p-3.5 transition ${selected
+                                                    ? "border-zinc-950 bg-[#F6F5F2]"
+                                                    : "border-zinc-200 bg-white hover:border-zinc-400"
+                                                }`}
+                                        >
+                                            <input
+                                                type="radio"
+                                                name="paymentProvider"
+                                                value={option.id}
+                                                checked={selected}
+                                                onChange={() => setPaymentProvider(option.id)}
+                                                className="h-4 w-4 accent-zinc-950"
+                                            />
+                                            <div
+                                                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${selected
+                                                        ? "bg-zinc-950 text-white"
+                                                        : "bg-zinc-100 text-zinc-600"
+                                                    }`}
+                                            >
+                                                <Icon className="h-4 w-4" />
+                                            </div>
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="text-sm font-bold text-zinc-950">
+                                                        {option.title}
+                                                    </span>
+                                                    <span
+                                                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${selected
+                                                                ? "bg-zinc-950 text-white"
+                                                                : "bg-zinc-100 text-zinc-500"
+                                                            }`}
+                                                    >
+                                                        {option.badge}
+                                                    </span>
+                                                </div>
+                                                <p className="mt-0.5 text-xs text-zinc-500">
+                                                    {option.subtitle}
+                                                </p>
+                                            </div>
+                                        </label>
+                                    );
+                                })}
+                            </div>
+
+                            <button
+                                type="submit"
+                                disabled={submitting}
+                                className="mt-6 w-full rounded-lg bg-zinc-950 px-4 py-3 text-xs font-bold uppercase tracking-wider text-white transition hover:bg-zinc-800 disabled:opacity-50"
+                            >
+                                {submitting
+                                    ? "Processing Order..."
+                                    : paymentProvider === "mpesa"
+                                        ? `Send M-Pesa Prompt (${formatKES(finalTotal)})`
+                                        : `Place Order (${formatKES(finalTotal)})`}
+                            </button>
+                        </div>
+                    </div>
+                </form>
             </main>
         </div>
     );
