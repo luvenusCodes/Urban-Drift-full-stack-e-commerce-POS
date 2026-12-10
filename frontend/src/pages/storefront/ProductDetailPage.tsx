@@ -29,7 +29,7 @@ export function ProductDetailPage() {
                 if (!active) return;
                 setProduct(data);
                 const firstInStock =
-                    data.variants.find((v) => v.is_active && v.available_quantity > 0) ??
+                    data.variants.find((v) => v.is_active && v.available_stock > 0) ??
                     data.variants.find((v) => v.is_active);
                 if (firstInStock) {
                     setSelectedVariantId(firstInStock.variant_id);
@@ -62,7 +62,7 @@ export function ProductDetailPage() {
     }, [items, selectedVariant]);
 
     const remainingAddable = selectedVariant
-        ? Math.max(0, selectedVariant.available_quantity - alreadyInCart)
+        ? Math.max(0, selectedVariant.available_stock - alreadyInCart)
         : 0;
 
     function handleSelectVariant(variant: ProductVariant) {
@@ -79,11 +79,11 @@ export function ProductDetailPage() {
                 product_id: product.product_id,
                 product_name: product.name,
                 sku: selectedVariant.sku,
-                size: selectedVariant.size,
-                color: selectedVariant.color ?? null,
-                unit_price: Number(selectedVariant.unit_price),
+                size: selectedVariant.variant_name,
+                color: null,
+                unit_price: Number(selectedVariant.effective_price),
                 image_url: product.image_url,
-                max_stock: selectedVariant.available_quantity,
+                max_stock: selectedVariant.available_stock,
             },
             Math.min(quantity, remainingAddable)
         );
@@ -139,7 +139,7 @@ export function ProductDetailPage() {
                                 </h1>
                                 <p className="mt-3 text-2xl font-extrabold text-amber-400">
                                     {selectedVariant
-                                        ? formatKES(selectedVariant.unit_price)
+                                        ? formatKES(selectedVariant.effective_price)
                                         : "Unavailable"}
                                 </p>
 
@@ -151,7 +151,7 @@ export function ProductDetailPage() {
 
                                 <div className="mt-6">
                                     <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                                        Select Variant (Size / Color)
+                                        Select Variant
                                     </label>
                                     <div className="mt-2.5 flex flex-wrap gap-2.5">
                                         {product.variants
@@ -160,9 +160,7 @@ export function ProductDetailPage() {
                                                 const isSelected =
                                                     variant.variant_id === selectedVariantId;
                                                 const label =
-                                                    [variant.size, variant.color]
-                                                        .filter(Boolean)
-                                                        .join(" • ") || variant.sku;
+                                                    variant.variant_name || variant.sku;
 
                                                 return (
                                                     <button
@@ -171,7 +169,7 @@ export function ProductDetailPage() {
                                                         onClick={() => handleSelectVariant(variant)}
                                                         className={`rounded-lg border px-3.5 py-2 text-sm font-medium transition ${isSelected
                                                             ? "border-amber-400 bg-amber-400/15 text-amber-300"
-                                                            : variant.available_quantity > 0
+                                                            : variant.available_stock > 0
                                                                 ? "border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-zinc-500"
                                                                 : "border-zinc-800 bg-zinc-900/40 text-zinc-500 line-through"
                                                             }`}
@@ -189,13 +187,13 @@ export function ProductDetailPage() {
                                         <span>•</span>
                                         <span
                                             className={
-                                                selectedVariant.available_quantity > 0
+                                                selectedVariant.available_stock > 0
                                                     ? "text-emerald-400"
                                                     : "text-red-400"
                                             }
                                         >
-                                            {selectedVariant.available_quantity > 0
-                                                ? `${selectedVariant.available_quantity} units available`
+                                            {selectedVariant.available_stock > 0
+                                                ? `${selectedVariant.available_stock} units available`
                                                 : "Out of stock"}
                                         </span>
                                         {alreadyInCart > 0 && (

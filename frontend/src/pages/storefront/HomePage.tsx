@@ -30,7 +30,7 @@ export function HomePage() {
                     fetchCategories(),
                 ]);
                 if (!active) return;
-                setProducts(productList.filter((p) => p.is_active));
+                setProducts(productList.filter((p) => p.status === "active"));
                 setCategories(categoryList);
             } catch (err) {
                 if (!active) return;
@@ -149,11 +149,16 @@ export function HomePage() {
                         {filteredProducts.map((product) => {
                             const activeVariants = product.variants.filter((v) => v.is_active);
                             const totalStock = activeVariants.reduce(
-                                (sum, v) => sum + v.available_quantity,
+                                (sum, v) => sum + (v.available_stock ?? 0),
                                 0
                             );
-                            const prices = activeVariants.map((v) => Number(v.unit_price));
-                            const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
+                            const prices = activeVariants.map((v) =>
+                                Number(v.effective_price ?? product.base_price)
+                            );
+                            const minPrice =
+                                prices.length > 0
+                                    ? Math.min(...prices)
+                                    : Number(product.base_price);
 
                             return (
                                 <Link

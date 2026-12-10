@@ -23,22 +23,29 @@ export interface ProductVariant {
     variant_id: string;
     product_id: string;
     sku: string;
+    variant_name: string;
+    price_override?: string | number | null;
+    effective_price: string | number;
+    barcode?: string | null;
     size?: string | null;
-    color?: string | null;
-    unit_price: string | number;
-    available_quantity: number;
     is_active: boolean;
+    available_stock: number;
+    created_at?: string;
 }
 
 export interface Product {
     product_id: string;
+    category_id?: string | null;
+    category_name?: string | null;
     name: string;
     slug: string;
     description?: string | null;
-    category_id?: string | null;
-    category_name?: string | null;
+    base_price: string;
+    status: string;
+    is_featured?: boolean;
     image_url?: string | null;
-    is_active: boolean;
+    created_by?: string;
+    created_at?: string;
     variants: ProductVariant[];
 }
 

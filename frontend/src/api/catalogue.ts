@@ -19,8 +19,8 @@ function unwrapList<T>(data: unknown): T[] {
 function normalizeVariant(v: ProductVariant): ProductVariant {
     return {
         ...v,
-        unit_price: Number(v.unit_price ?? 0),
-        available_quantity: Number(v.available_quantity ?? 0),
+        effective_price: Number(v.effective_price ?? 0),
+        available_stock: Number(v.available_stock ?? 0),
     };
 }
 
