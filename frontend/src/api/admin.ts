@@ -143,7 +143,7 @@ export async function fetchPromotions(): Promise<Promotion[]> {
 export async function createPromotion(
     payload: CreatePromotionPayload
 ): Promise<Promotion> {
-    const { data } = await apiClient.post<Promotion>("/promotion", {
+    const { data } = await apiClient.post<Promotion>("/promotions", {
         ...payload,
         code: payload.code.trim().toUpperCase(),
     });
