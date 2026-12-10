@@ -87,17 +87,17 @@ async def list_my_orders(
     sql = """ 
         SELECT order_id, order_number, channel, customer_name, customer_email,
                 customer_phone, delivery_town_or_county, delivery_notes, status,
-                subtotal_amount, discount_amount, delivery_amount, delivery_fee, total_amount,
+                subtotal_amount, discount_amount, delivery_fee, total_amount,
                 notes, created_by, placed_at
         FROM orders
-        WHER customer_email = :email OR created_by = :user_id
+        WHERE customer_email = :email OR created_by = :user_id
         ORDER BY placed_at DESC
         LIMIT :limit
     """
     res = await db.execute(
         text(sql),
         {
-            "emal": current_user.get("email"),
+            "email": current_user.get("email"),
             "user_id": current_user["user_id"],
             "limit": min(max(limit, 1), 200),
         },
