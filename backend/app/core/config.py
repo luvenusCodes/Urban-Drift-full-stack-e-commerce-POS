@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     MPESA_PASSKEY: str = ""
     MPESA_TRANSACTION_TYPE: str = "CustomerPaybillOnline"
     MPESA_CALLBACK_URL: str = ""
+    MPESA_CALLBACK_SECRET: str = ""
+    MPESA_ALLOWED_IPS: str = ""
 
     @property
     def cors_origins_list(self) -> list[str]:

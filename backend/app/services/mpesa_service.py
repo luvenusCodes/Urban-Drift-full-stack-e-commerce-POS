@@ -1,6 +1,6 @@
 import base64
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import logging
 from typing import Any
 from uuid import UUID
@@ -107,6 +107,25 @@ async def initiate_stk_push(
             detail="Order is already fully paid.",
         )
 
+    # 1b. Rate-limit duplicate STK pushes for the same order within 45 seconds
+    recent_res = await db.execute(
+        text("""
+            SELECT 1
+            FROM payments
+            WHERE order_id = :order_id
+              AND payment_method = 'mpesa_stk'
+              AND status = 'pending'
+              AND created_at > NOW() - INTERVAL '45 seconds'
+            LIMIT 1
+        """),
+        {"order_id": payload.order_id},
+    )
+    if recent_res.first():
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="An M-Pesa prompt was already sent recently. Please check your phone or wait 45 seconds.",
+        )
+
     charge_amount = payload.amount if payload.amount is not None else remaining_due
     if charge_amount > remaining_due:
         raise HTTPException(
@@ -121,6 +140,12 @@ async def initiate_stk_push(
 
     msisdn = normalize_kenyan_msisdn(payload.phone_number)
 
+    callback_url = settings.MPESA_CALLBACK_URL
+    callback_secret = str(getattr(settings, "MPESA_CALLBACK_SECRET", "") or "").strip()
+    if callback_secret:
+        sep = "&" if "?" in callback_url else "?"
+        callback_url = f"{callback_url}{sep}token={callback_secret}"
+
     stk_body = {
         "BusinessShortCode": settings.MPESA_SHORTCODE,
         "Password": password,
@@ -130,7 +155,7 @@ async def initiate_stk_push(
         "PartyA": msisdn,
         "PartyB": settings.MPESA_SHORTCODE,
         "PhoneNumber": msisdn,
-        "CallBackURL": settings.MPESA_CALLBACK_URL,
+        "CallBackURL": callback_url,
         "AccountReference": order["order_number"][:12],
         "TransactionDesc": f"UrbanDrift {order['order_number']}"[:13],
     }
@@ -214,16 +239,24 @@ async def process_stk_callback_background(raw_payload: dict[str, Any]) -> None:
             )
             return
 
-        # Extract MpesaReceiptNumber & PhoneNumber from CallbackMetadata when ResultCode == 0
+        # Extract MpesaReceiptNumber, PhoneNumber, and Amount when ResultCode == 0
         mpesa_receipt: str | None = None
         callback_phone: str | None = None
+        callback_amount: Decimal | None = None
         if result_code == 0:
             items = stk_callback.get("CallbackMetadata", {}).get("Item", [])
             for entry in items:
-                if entry.get("Name") == "MpesaReceiptNumber":
-                    mpesa_receipt = str(entry.get("Value"))
-                elif entry.get("Name") == "PhoneNumber":
-                    callback_phone = str(entry.get("Value"))
+                name = entry.get("Name")
+                val = entry.get("Value")
+                if name == "MpesaReceiptNumber" and val is not None:
+                    mpesa_receipt = str(val)
+                elif name == "PhoneNumber" and val is not None:
+                    callback_phone = str(val)
+                elif name == "Amount" and val is not None:
+                    try:
+                        callback_amount = Decimal(str(val))
+                    except InvalidOperation:
+                        callback_amount = None
 
         notification_payload: dict[str, Any] | None = None
 
@@ -248,6 +281,15 @@ async def process_stk_callback_background(raw_payload: dict[str, Any]) -> None:
                 return
 
             if result_code == 0:
+                if callback_amount is None or callback_amount < payment["amount"]:
+                    logger.error(
+                        "M-Pesa callback amount mismatch for %s: expected >= %s, got %s",
+                        checkout_request_id,
+                        payment["amount"],
+                        callback_amount,
+                    )
+                    return
+
                 await db.execute(
                     text("""
                         UPDATE payments
