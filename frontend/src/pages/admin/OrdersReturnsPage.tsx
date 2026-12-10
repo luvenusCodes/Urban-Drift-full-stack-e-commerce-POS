@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { AlertCircle, CheckCircle2, RotateCcw } from "lucide-react";
+import { AlertCircle, CheckCircle2, RotateCcw, Trash2 } from "lucide-react";
 import {
     fetchAllOrders,
     fetchAllReturns,
@@ -10,6 +10,7 @@ import {
 import { formatKES } from "../../api/catalogue";
 import type { Order } from "../../types/api";
 import { AdminLayout } from "../../components/layout/AdminLayout";
+import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 
 const ORDER_STATUSES = [
     "all",
@@ -30,6 +31,9 @@ export function OrdersReturnsPage() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<string | null>(null);
+
+    const [orderToCancel, setOrderToCancel] = useState<Order | null>(null);
+    const [cancellingOrder, setCancellingOrder] = useState(false);
 
     const [selectedReturn, setSelectedReturn] = useState<OrderReturn | null>(
         null
@@ -65,7 +69,7 @@ export function OrdersReturnsPage() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [statusFilter]);
 
-    async function handleStatusChange(orderId: string, nextStatus: string) {
+    async function executeStatusChange(orderId: string, nextStatus: string) {
         setError(null);
         setFeedback(null);
         try {
@@ -78,6 +82,25 @@ export function OrdersReturnsPage() {
             setError(
                 err instanceof Error ? err.message : "Failed to update order status."
             );
+        }
+    }
+
+    function handleStatusSelect(order: Order, nextStatus: string) {
+        if (nextStatus === "cancelled" && order.status !== "cancelled") {
+            setOrderToCancel(order);
+            return;
+        }
+        void executeStatusChange(order.order_id, nextStatus);
+    }
+
+    async function confirmCancelOrder() {
+        if (!orderToCancel) return;
+        setCancellingOrder(true);
+        try {
+            await executeStatusChange(orderToCancel.order_id, "cancelled");
+            setOrderToCancel(null);
+        } finally {
+            setCancellingOrder(false);
         }
     }
 
@@ -122,7 +145,7 @@ export function OrdersReturnsPage() {
                 <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
                         <h1 className="text-2xl font-extrabold tracking-tight text-zinc-950">
-                            Orders & Returns
+                            Orders &amp; Returns
                         </h1>
                         <p className="mt-1 text-xs text-zinc-500">
                             Manage order fulfillment stages, restocks, and customer refunds.
@@ -194,13 +217,14 @@ export function OrdersReturnsPage() {
                                         <th className="px-5 py-3.5">Items</th>
                                         <th className="px-5 py-3.5">Total</th>
                                         <th className="px-5 py-3.5">Status</th>
+                                        <th className="px-5 py-3.5 text-right">Actions</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-zinc-100">
                                     {loading ? (
                                         <tr>
                                             <td
-                                                colSpan={5}
+                                                colSpan={6}
                                                 className="px-5 py-8 text-center text-zinc-400"
                                             >
                                                 Loading orders...
@@ -209,7 +233,7 @@ export function OrdersReturnsPage() {
                                     ) : orders.length === 0 ? (
                                         <tr>
                                             <td
-                                                colSpan={5}
+                                                colSpan={6}
                                                 className="px-5 py-8 text-center text-zinc-400"
                                             >
                                                 No orders match the current filter.
@@ -239,7 +263,7 @@ export function OrdersReturnsPage() {
                                                     <select
                                                         value={order.status}
                                                         onChange={(e) =>
-                                                            handleStatusChange(order.order_id, e.target.value)
+                                                            handleStatusSelect(order, e.target.value)
                                                         }
                                                         className="rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 text-xs font-semibold text-zinc-800 focus:border-[#3B5BFD] focus:outline-none"
                                                     >
@@ -251,6 +275,20 @@ export function OrdersReturnsPage() {
                                                             )
                                                         )}
                                                     </select>
+                                                </td>
+                                                <td className="px-5 py-3.5 text-right">
+                                                    {order.status !== "cancelled" &&
+                                                        order.status !== "delivered" && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setOrderToCancel(order)}
+                                                                title="Cancel / Drop Order"
+                                                                className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100"
+                                                            >
+                                                                <Trash2 className="h-3.5 w-3.5" />
+                                                                Cancel
+                                                            </button>
+                                                        )}
                                                 </td>
                                             </tr>
                                         ))
@@ -328,6 +366,17 @@ export function OrdersReturnsPage() {
                     </div>
                 )}
 
+                <ConfirmDialog
+                    open={Boolean(orderToCancel)}
+                    danger
+                    busy={cancellingOrder}
+                    title={`Cancel Order ${orderToCancel?.order_number ?? ""}?`}
+                    message="This will mark the order as cancelled and release any reserved stock back to available inventory. This action cannot be undone."
+                    confirmLabel="Yes, Cancel Order"
+                    onCancel={() => setOrderToCancel(null)}
+                    onConfirm={confirmCancelOrder}
+                />
+
                 {selectedReturn && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
                         <form
@@ -355,7 +404,7 @@ export function OrdersReturnsPage() {
                                         }
                                         className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
                                     >
-                                        <option value="refunded">Approve & Issue Refund</option>
+                                        <option value="refunded">Approve &amp; Issue Refund</option>
                                         <option value="rejected">Reject Return</option>
                                     </select>
                                 </div>

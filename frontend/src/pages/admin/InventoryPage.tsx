@@ -4,16 +4,19 @@ import {
     CheckCircle2,
     FolderPlus,
     Layers,
-    Minus,
     PackagePlus,
     Plus,
-    Warehouse,
+    Sliders,
+    Trash2,
 } from "lucide-react";
 import {
     adjustInventoryStock,
     createCategory,
     createProduct,
     createProductVariant,
+    deleteCategory,
+    deleteProduct,
+    deleteProductVariant,
     fetchAdminProducts,
     fetchInventoryBatches,
     receiveStockBatch,
@@ -25,101 +28,103 @@ import {
     type Category,
 } from "../../api/catalogue";
 import type { Product } from "../../types/api";
-import { useAuth } from "../../context/AuthContext";
 import { AdminLayout } from "../../components/layout/AdminLayout";
+import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 
-type CreatorTab = "product" | "variant" | "category" | "batch";
-
-function toSlug(raw: string): string {
-    return raw
-        .trim()
+function slugify(value: string): string {
+    return value
         .toLowerCase()
+        .trim()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-+|-+$/g, "");
 }
 
-export function InventoryPage() {
-    const { hasPermission } = useAuth();
-    const canWriteCatalog = hasPermission("products:write");
-    const canReceiveStock = hasPermission("inventory:receive");
+type DeleteTarget =
+    | { kind: "category"; id: string; name: string }
+    | { kind: "product"; id: string; name: string }
+    | { kind: "variant"; id: string; name: string };
 
+export function InventoryPage() {
     const [batches, setBatches] = useState<InventoryBatch[]>([]);
     const [categories, setCategories] = useState<Category[]>([]);
     const [products, setProducts] = useState<Product[]>([]);
     const [loading, setLoading] = useState(true);
-    const [busyBatchId, setBusyBatchId] = useState<string | null>(null);
-    const [reasonNote, setReasonNote] = useState("Manual warehouse stock audit");
     const [error, setError] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<string | null>(null);
 
-    // Creator studio state
-    const [creatorOpen, setCreatorOpen] = useState(true);
-    const [activeTab, setActiveTab] = useState<CreatorTab>("product");
-    const [saving, setSaving] = useState(false);
+    const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+    const [deletingItem, setDeletingItem] = useState(false);
 
-    // 1. Category form state
+    // Modals
+    const [categoryModalOpen, setCategoryModalOpen] = useState(false);
+    const [productModalOpen, setProductModalOpen] = useState(false);
+    const [variantModalOpen, setVariantModalOpen] = useState(false);
+    const [batchModalOpen, setBatchModalOpen] = useState(false);
+    const [selectedBatch, setSelectedBatch] = useState<InventoryBatch | null>(
+        null
+    );
+
+    // Category Form
     const [catName, setCatName] = useState("");
-    const [catSlug, setCatSlug] = useState("");
-    const [catDesc, setCatDesc] = useState("");
-    const [catOrder, setCatOrder] = useState("0");
+    const [catDescription, setCatDescription] = useState("");
+    const [savingCategory, setSavingCategory] = useState(false);
 
-    // 2. Product form state
+    // Product Form
     const [prodCategoryId, setProdCategoryId] = useState("");
     const [prodName, setProdName] = useState("");
-    const [prodSlug, setProdSlug] = useState("");
-    const [prodPrice, setProdPrice] = useState("");
-    const [prodDesc, setProdDesc] = useState("");
-    const [prodStatus, setProdStatus] = useState<"active" | "draft">("active");
-    const [prodFeatured, setProdFeatured] = useState(false);
+    const [prodDescription, setProdDescription] = useState("");
+    const [prodBasePrice, setProdBasePrice] = useState("");
+    const [prodFeatured, setProdFeatured] = useState(true);
+    const [savingProduct, setSavingProduct] = useState(false);
 
-    // 3. Variant (+ optional initial stock batch) form state
+    // Variant Form
     const [varProductId, setVarProductId] = useState("");
     const [varSku, setVarSku] = useState("");
     const [varName, setVarName] = useState("");
     const [varPriceOverride, setVarPriceOverride] = useState("");
-    const [varBarcode, setVarBarcode] = useState("");
-    const [initBatchCode, setInitBatchCode] = useState(() =>
-        `BATCH-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`
-    );
-    const [initQty, setInitQty] = useState("10");
-    const [initUnitCost, setInitUnitCost] = useState("");
-    const [initSupplier, setInitSupplier] = useState("");
+    const [savingVariant, setSavingVariant] = useState(false);
 
-    // 4. Standalone Receive Stock Batch form state
+    // Stock Batch Form
     const [batchVariantId, setBatchVariantId] = useState("");
-    const [batchCode, setBatchCode] = useState(() =>
-        `BATCH-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`
-    );
-    const [batchQty, setBatchQty] = useState("");
+    const [batchCode, setBatchCode] = useState("");
     const [batchUnitCost, setBatchUnitCost] = useState("");
+    const [batchQty, setBatchQty] = useState("");
     const [batchSupplier, setBatchSupplier] = useState("");
+    const [savingBatch, setSavingBatch] = useState(false);
 
-    async function loadAllData() {
+    // Adjustment Form
+    const [delta, setDelta] = useState<string>("0");
+    const [reason, setReason] = useState<string>("");
+    const [submittingAdj, setSubmittingAdj] = useState(false);
+
+    async function loadAll() {
         setLoading(true);
         setError(null);
         try {
-            const [batchList, categoryList, productList] = await Promise.all([
+            const [batchData, catData, prodData] = await Promise.all([
                 fetchInventoryBatches(),
                 fetchCategories(),
                 fetchAdminProducts(),
             ]);
-            setBatches(batchList);
-            setCategories(categoryList);
-            setProducts(productList);
+            setBatches(batchData);
+            setCategories(catData);
+            setProducts(prodData);
 
-            if (categoryList.length > 0 && !prodCategoryId) {
-                setProdCategoryId(categoryList[0].category_id);
+            if (catData.length > 0 && !prodCategoryId) {
+                setProdCategoryId(catData[0].category_id);
             }
-            if (productList.length > 0 && !varProductId) {
-                setVarProductId(productList[0].product_id);
+            if (prodData.length > 0 && !varProductId) {
+                setVarProductId(prodData[0].product_id);
             }
-            const allVariants = productList.flatMap((p) => p.variants);
-            if (allVariants.length > 0 && !batchVariantId) {
-                setBatchVariantId(allVariants[0].variant_id);
+            const firstVariant = prodData.flatMap((p) => p.variants)[0];
+            if (firstVariant && !batchVariantId) {
+                setBatchVariantId(firstVariant.variant_id);
             }
         } catch (err) {
             setError(
-                err instanceof Error ? err.message : "Failed to load inventory data."
+                err instanceof Error
+                    ? err.message
+                    : "Failed to load catalogue and inventory."
             );
         } finally {
             setLoading(false);
@@ -127,256 +132,264 @@ export function InventoryPage() {
     }
 
     useEffect(() => {
-        loadAllData();
+        loadAll();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    const allVariants = products.flatMap((p) =>
+        p.variants.map((v) => ({
+            ...v,
+            productName: p.name,
+        }))
+    );
+
+    async function handleConfirmDelete() {
+        if (!deleteTarget) return;
+        setDeletingItem(true);
+        setError(null);
+        setFeedback(null);
+        try {
+            if (deleteTarget.kind === "category") {
+                await deleteCategory(deleteTarget.id);
+                setFeedback(`Category "${deleteTarget.name}" deleted.`);
+            } else if (deleteTarget.kind === "product") {
+                await deleteProduct(deleteTarget.id);
+                setFeedback(`Product "${deleteTarget.name}" deleted.`);
+            } else {
+                await deleteProductVariant(deleteTarget.id);
+                setFeedback(`Variant "${deleteTarget.name}" deleted.`);
+            }
+            setDeleteTarget(null);
+            await loadAll();
+        } catch (err) {
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : `Failed to delete ${deleteTarget.kind}.`
+            );
+            setDeleteTarget(null);
+        } finally {
+            setDeletingItem(false);
+        }
+    }
+
     async function handleCreateCategory(e: FormEvent) {
         e.preventDefault();
-        const slug = toSlug(catSlug || catName);
-        if (!catName.trim() || !slug) return;
-
-        setSaving(true);
+        setSavingCategory(true);
         setError(null);
         setFeedback(null);
         try {
             const created = await createCategory({
                 name: catName.trim(),
-                slug,
-                description: catDesc.trim() || undefined,
-                display_order: Math.max(0, Number(catOrder) || 0),
+                slug: slugify(catName),
+                description: catDescription.trim() || undefined,
                 is_active: true,
             });
-            setCategories((prev) => [...prev, created]);
-            setProdCategoryId(created.category_id);
+            setFeedback(`Category "${created.name}" created.`);
             setCatName("");
-            setCatSlug("");
-            setCatDesc("");
-            setFeedback(
-                `Category "${created.name}" created. You can now add products to it.`
-            );
-            setActiveTab("product");
+            setCatDescription("");
+            setCategoryModalOpen(false);
+            await loadAll();
+            setProdCategoryId(created.category_id);
         } catch (err) {
             setError(
                 err instanceof Error ? err.message : "Failed to create category."
             );
         } finally {
-            setSaving(false);
+            setSavingCategory(false);
         }
     }
 
     async function handleCreateProduct(e: FormEvent) {
         e.preventDefault();
-        const slug = toSlug(prodSlug || prodName);
-        if (!prodCategoryId || !prodName.trim() || !slug || Number(prodPrice) <= 0) {
-            setError(
-                "Select a category, enter a product name, and set a valid KES price."
-            );
+        if (!prodCategoryId) {
+            setError("Create or select a category first.");
             return;
         }
-
-        setSaving(true);
+        setSavingProduct(true);
         setError(null);
         setFeedback(null);
         try {
             const created = await createProduct({
                 category_id: prodCategoryId,
                 name: prodName.trim(),
-                slug,
-                description: prodDesc.trim() || undefined,
-                base_price: Number(prodPrice),
-                status: prodStatus,
+                slug: `${slugify(prodName)}-${Date.now().toString().slice(-4)}`,
+                description: prodDescription.trim() || undefined,
+                base_price: Number(prodBasePrice),
+                status: "active",
                 is_featured: prodFeatured,
             });
-            setProducts((prev) => [created, ...prev]);
-            setVarProductId(created.product_id);
+            setFeedback(`Product "${created.name}" published to storefront.`);
             setProdName("");
-            setProdSlug("");
-            setProdPrice("");
-            setProdDesc("");
-            setProdFeatured(false);
-            setFeedback(
-                `Product "${created.name}" created. Next, add at least one size/color variant and initial stock.`
-            );
-            setActiveTab("variant");
+            setProdDescription("");
+            setProdBasePrice("");
+            setProductModalOpen(false);
+            await loadAll();
+            setVarProductId(created.product_id);
         } catch (err) {
             setError(
                 err instanceof Error ? err.message : "Failed to create product."
             );
         } finally {
-            setSaving(false);
+            setSavingProduct(false);
         }
     }
 
     async function handleCreateVariant(e: FormEvent) {
         e.preventDefault();
-        if (!varProductId || !varSku.trim() || !varName.trim()) {
-            setError(
-                "Select a product, enter a unique SKU, and specify a variant name."
-            );
+        if (!varProductId) {
+            setError("Create or select a parent product first.");
             return;
         }
-
-        setSaving(true);
+        setSavingVariant(true);
         setError(null);
         setFeedback(null);
         try {
-            const variant = await createProductVariant(varProductId, {
+            const created = await createProductVariant(varProductId, {
                 sku: varSku.trim().toUpperCase(),
                 variant_name: varName.trim(),
                 price_override: varPriceOverride ? Number(varPriceOverride) : null,
-                barcode: varBarcode.trim() || null,
                 is_active: true,
             });
-
-            const qty = Number(initQty);
-            const cost = Number(initUnitCost);
-            if (canReceiveStock && qty > 0 && cost > 0 && initBatchCode.trim()) {
-                await receiveStockBatch({
-                    variant_id: variant.variant_id,
-                    batch_code: initBatchCode.trim().toUpperCase(),
-                    unit_cost: cost,
-                    initial_quantity: qty,
-                    supplier_name: initSupplier.trim() || undefined,
-                });
-            }
-
+            setFeedback(`Variant "${created.variant_name}" (${created.sku}) added.`);
             setVarSku("");
             setVarName("");
             setVarPriceOverride("");
-            setVarBarcode("");
-            setFeedback(
-                qty > 0 && cost > 0
-                    ? `Variant "${variant.variant_name}" (${variant.sku}) created with ${qty} units in stock.`
-                    : `Variant "${variant.variant_name}" (${variant.sku}) created.`
-            );
-            await loadAllData();
+            setVariantModalOpen(false);
+            await loadAll();
+            setBatchVariantId(created.variant_id);
         } catch (err) {
             setError(
-                err instanceof Error ? err.message : "Failed to create product variant."
+                err instanceof Error ? err.message : "Failed to create variant."
             );
         } finally {
-            setSaving(false);
+            setSavingVariant(false);
         }
     }
 
-    async function handleReceiveStandaloneBatch(e: FormEvent) {
+    async function handleReceiveBatch(e: FormEvent) {
         e.preventDefault();
-        if (
-            !batchVariantId ||
-            !batchCode.trim() ||
-            Number(batchQty) <= 0 ||
-            Number(batchUnitCost) <= 0
-        ) {
-            setError(
-                "Select a variant and enter valid batch code, quantity, and unit cost."
-            );
+        if (!batchVariantId) {
+            setError("Create or select a product variant first.");
             return;
         }
-
-        setSaving(true);
+        setSavingBatch(true);
         setError(null);
         setFeedback(null);
         try {
-            const created = await receiveStockBatch({
+            await receiveStockBatch({
                 variant_id: batchVariantId,
-                batch_code: batchCode.trim().toUpperCase(),
+                batch_code:
+                    batchCode.trim().toUpperCase() ||
+                    `BATCH-${Date.now().toString().slice(-5)}`,
                 unit_cost: Number(batchUnitCost),
                 initial_quantity: Number(batchQty),
-                supplier_name: batchSupplier.trim() || undefined,
+                supplier_name: batchSupplier.trim() || null,
             });
-            setBatchQty("");
+            setFeedback(`Received ${batchQty} units into stock.`);
+            setBatchCode("");
             setBatchUnitCost("");
+            setBatchQty("");
             setBatchSupplier("");
-            setFeedback(
-                `Received ${created.initial_quantity} units into batch ${created.batch_code}.`
-            );
-            await loadAllData();
+            setBatchModalOpen(false);
+            await loadAll();
         } catch (err) {
             setError(
                 err instanceof Error ? err.message : "Failed to receive stock batch."
             );
         } finally {
-            setSaving(false);
+            setSavingBatch(false);
         }
     }
 
-    async function handleDelta(batch: InventoryBatch, delta: number) {
-        if (delta < 0 && batch.remaining_quantity <= 0) return;
+    function openAdjustModal(batch: InventoryBatch) {
+        setSelectedBatch(batch);
+        setDelta("0");
+        setReason("");
+    }
 
-        setBusyBatchId(batch.batch_id);
+    async function handleAdjustSubmit(e: FormEvent) {
+        e.preventDefault();
+        if (!selectedBatch) return;
+
+        const numericDelta = Number(delta);
+        if (!Number.isInteger(numericDelta) || numericDelta === 0) {
+            setError("Quantity delta must be a non-zero integer (e.g., -2 or +5).");
+            return;
+        }
+
+        setSubmittingAdj(true);
         setError(null);
         setFeedback(null);
         try {
             await adjustInventoryStock({
-                variant_id: batch.variant_id,
-                batch_id: batch.batch_id,
-                quantity_delta: delta,
-                reason: reasonNote.trim() || "Stock count adjustment",
+                variant_id: selectedBatch.variant_id,
+                batch_id: selectedBatch.batch_id,
+                quantity_delta: numericDelta,
+                reason: reason.trim(),
             });
-            setBatches((prev) =>
-                prev.map((b) =>
-                    b.batch_id === batch.batch_id
-                        ? { ...b, remaining_quantity: b.remaining_quantity + delta }
-                        : b
-                )
-            );
             setFeedback(
-                `Adjusted ${batch.sku || batch.batch_id.slice(0, 8)} by ${delta > 0 ? `+${delta}` : delta
-                }.`
+                `Adjusted stock for ${selectedBatch.sku || selectedBatch.batch_id.slice(0, 8)} by ${numericDelta > 0 ? `+${numericDelta}` : numericDelta}.`
             );
+            setSelectedBatch(null);
+            await loadAll();
         } catch (err) {
             setError(
                 err instanceof Error ? err.message : "Stock adjustment failed."
             );
         } finally {
-            setBusyBatchId(null);
+            setSubmittingAdj(false);
         }
     }
-
-    const allVariants = products.flatMap((p) =>
-        p.variants.map((v) => ({
-            ...v,
-            product_name: p.name,
-        }))
-    );
 
     return (
         <AdminLayout>
             <div className="mx-auto max-w-6xl">
-                <div className="flex flex-wrap items-end justify-between gap-4">
+                {/* Header & Catalogue Action Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
                         <h1 className="text-2xl font-extrabold tracking-tight text-zinc-950">
-                            Catalog, Inventory & Stock Batches
+                            Catalog, Inventory &amp; Stock Batches
                         </h1>
                         <p className="mt-1 text-xs text-zinc-500">
-                            Create categories, publish new drops, configure variants, and manage FIFO stock batches.
+                            Add or remove categories, products, and variants, and receive
+                            or adjust FIFO stock batches.
                         </p>
                     </div>
 
-                    <div className="flex flex-wrap items-end gap-3">
-                        {(canWriteCatalog || canReceiveStock) && (
-                            <button
-                                type="button"
-                                onClick={() => setCreatorOpen((prev) => !prev)}
-                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700"
-                            >
-                                <Plus className="h-4 w-4" />
-                                {creatorOpen ? "Hide Catalog Studio" : "Add Item / Category"}
-                            </button>
-                        )}
-
-                        <div className="w-64">
-                            <label className="block text-[11px] font-semibold text-zinc-500">
-                                Audit Reason (Logged on +1 / −1)
-                            </label>
-                            <input
-                                type="text"
-                                value={reasonNote}
-                                onChange={(e) => setReasonNote(e.target.value)}
-                                className="mt-1 w-full rounded-xl border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:outline-none"
-                            />
-                        </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setCategoryModalOpen(true)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 shadow-2xs transition hover:border-zinc-300 hover:bg-zinc-50"
+                        >
+                            <FolderPlus className="h-3.5 w-3.5 text-[#3B5BFD]" />
+                            New Category
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setProductModalOpen(true)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 shadow-2xs transition hover:border-zinc-300 hover:bg-zinc-50"
+                        >
+                            <PackagePlus className="h-3.5 w-3.5 text-[#3B5BFD]" />
+                            New Product
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setVariantModalOpen(true)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 shadow-2xs transition hover:border-zinc-300 hover:bg-zinc-50"
+                        >
+                            <Layers className="h-3.5 w-3.5 text-[#3B5BFD]" />
+                            Add Variant
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setBatchModalOpen(true)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-700"
+                        >
+                            <Plus className="h-3.5 w-3.5" />
+                            Receive Stock Batch
+                        </button>
                     </div>
                 </div>
 
@@ -394,473 +407,153 @@ export function InventoryPage() {
                     </div>
                 )}
 
-                {creatorOpen && (canWriteCatalog || canReceiveStock) && (
-                    <div className="mt-6 rounded-2xl border border-zinc-200/70 bg-white p-6 shadow-2xs">
-                        <div className="flex flex-wrap items-center gap-2 border-b border-zinc-100 pb-4">
-                            {canWriteCatalog && (
-                                <>
-                                    <button
-                                        type="button"
-                                        onClick={() => setActiveTab("category")}
-                                        className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${activeTab === "category"
-                                                ? "bg-[#3B5BFD] text-white"
-                                                : "bg-[#F4F5F9] text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-950"
-                                            }`}
-                                    >
-                                        <FolderPlus className="h-3.5 w-3.5" />
-                                        1. New Category ({categories.length})
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setActiveTab("product")}
-                                        className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${activeTab === "product"
-                                                ? "bg-[#3B5BFD] text-white"
-                                                : "bg-[#F4F5F9] text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-950"
-                                            }`}
-                                    >
-                                        <PackagePlus className="h-3.5 w-3.5" />
-                                        2. New Product ({products.length})
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setActiveTab("variant")}
-                                        className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${activeTab === "variant"
-                                                ? "bg-[#3B5BFD] text-white"
-                                                : "bg-[#F4F5F9] text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-950"
-                                            }`}
-                                    >
-                                        <Layers className="h-3.5 w-3.5" />
-                                        3. Add Variant & Initial Stock
-                                    </button>
-                                </>
-                            )}
-                            {canReceiveStock && (
-                                <button
-                                    type="button"
-                                    onClick={() => setActiveTab("batch")}
-                                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${activeTab === "batch"
-                                            ? "bg-[#3B5BFD] text-white"
-                                            : "bg-[#F4F5F9] text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-950"
-                                        }`}
-                                >
-                                    <Warehouse className="h-3.5 w-3.5" />
-                                    4. Restock Batch
-                                </button>
-                            )}
-                        </div>
-
-                        {activeTab === "category" && (
-                            <form onSubmit={handleCreateCategory} className="mt-4 space-y-4">
-                                <div className="grid gap-4 sm:grid-cols-3">
-                                    <div>
-                                        <label className="block text-xs font-medium text-zinc-600">
-                                            Category Name *
-                                        </label>
-                                        <input
-                                            type="text"
-                                            required
-                                            value={catName}
-                                            onChange={(e) => {
-                                                setCatName(e.target.value);
-                                                setCatSlug(toSlug(e.target.value));
-                                            }}
-                                            placeholder="e.g., Vintage Jackets"
-                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="block text-xs font-medium text-zinc-600">
-                                            URL Slug *
-                                        </label>
-                                        <input
-                                            type="text"
-                                            required
-                                            value={catSlug}
-                                            onChange={(e) => setCatSlug(toSlug(e.target.value))}
-                                            placeholder="vintage-jackets"
-                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 font-mono text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="block text-xs font-medium text-zinc-600">
-                                            Display Order
-                                        </label>
-                                        <input
-                                            type="number"
-                                            min={0}
-                                            value={catOrder}
-                                            onChange={(e) => setCatOrder(e.target.value)}
-                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                        />
-                                    </div>
-                                </div>
-                                <div className="flex flex-wrap items-center justify-between gap-3">
-                                    <input
-                                        type="text"
-                                        value={catDesc}
-                                        onChange={(e) => setCatDesc(e.target.value)}
-                                        placeholder="Optional category description..."
-                                        className="min-w-64 flex-1 rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                    />
-                                    <button
-                                        type="submit"
-                                        disabled={saving}
-                                        className="rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-                                    >
-                                        {saving ? "Creating..." : "Create Category"}
-                                    </button>
-                                </div>
-                            </form>
-                        )}
-
-                        {activeTab === "product" && (
-                            <form onSubmit={handleCreateProduct} className="mt-4 space-y-4">
-                                {categories.length === 0 ? (
-                                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-                                        Create at least one category first before adding a product.
-                                    </div>
-                                ) : (
-                                    <>
-                                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                                            <div>
-                                                <label className="block text-xs font-medium text-zinc-600">
-                                                    Category *
-                                                </label>
-                                                <select
-                                                    required
-                                                    value={prodCategoryId}
-                                                    onChange={(e) => setProdCategoryId(e.target.value)}
-                                                    className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-2.5 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                                >
-                                                    {categories.map((cat) => (
-                                                        <option
-                                                            key={cat.category_id}
-                                                            value={cat.category_id}
-                                                        >
-                                                            {cat.name}
-                                                        </option>
-                                                    ))}
-                                                </select>
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-medium text-zinc-600">
-                                                    Product Name *
-                                                </label>
-                                                <input
-                                                    type="text"
-                                                    required
-                                                    value={prodName}
-                                                    onChange={(e) => {
-                                                        setProdName(e.target.value);
-                                                        setProdSlug(toSlug(e.target.value));
-                                                    }}
-                                                    placeholder="e.g., 90s Washed Cargo Pant"
-                                                    className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-medium text-zinc-600">
-                                                    Slug *
-                                                </label>
-                                                <input
-                                                    type="text"
-                                                    required
-                                                    value={prodSlug}
-                                                    onChange={(e) => setProdSlug(toSlug(e.target.value))}
-                                                    placeholder="90s-washed-cargo-pant"
-                                                    className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 font-mono text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-medium text-zinc-600">
-                                                    Base Retail Price (KES) *
-                                                </label>
-                                                <input
-                                                    type="number"
-                                                    min={1}
-                                                    step="0.01"
-                                                    required
-                                                    value={prodPrice}
-                                                    onChange={(e) => setProdPrice(e.target.value)}
-                                                    placeholder="3200"
-                                                    className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                                />
-                                            </div>
-                                        </div>
-
-                                        <div className="grid gap-4 sm:grid-cols-4">
-                                            <div className="sm:col-span-2">
-                                                <input
-                                                    type="text"
-                                                    value={prodDesc}
-                                                    onChange={(e) => setProdDesc(e.target.value)}
-                                                    placeholder="Product description, fit notes, fabric weight..."
-                                                    className="w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                                />
-                                            </div>
-                                            <div className="flex items-center gap-3">
-                                                <select
-                                                    value={prodStatus}
-                                                    onChange={(e) =>
-                                                        setProdStatus(
-                                                            e.target.value as "active" | "draft"
-                                                        )
-                                                    }
-                                                    className="rounded-xl border border-zinc-200 bg-[#F4F5F9] px-2.5 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:outline-none"
-                                                >
-                                                    <option value="active">Active (Live)</option>
-                                                    <option value="draft">Draft</option>
-                                                </select>
-                                                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-700">
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={prodFeatured}
-                                                        onChange={(e) =>
-                                                            setProdFeatured(e.target.checked)
-                                                        }
-                                                        className="rounded border-zinc-300 accent-[#3B5BFD]"
-                                                    />
-                                                    Featured
-                                                </label>
-                                            </div>
-                                            <div className="flex justify-end">
-                                                <button
-                                                    type="submit"
-                                                    disabled={saving}
-                                                    className="rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-                                                >
-                                                    {saving ? "Saving..." : "Save Product"}
-                                                </button>
-                                            </div>
-                                        </div>
-                                    </>
-                                )}
-                            </form>
-                        )}
-
-                        {activeTab === "variant" && (
-                            <form onSubmit={handleCreateVariant} className="mt-4 space-y-4">
-                                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                                    <div>
-                                        <label className="block text-xs font-medium text-zinc-600">
-                                            Parent Product *
-                                        </label>
-                                        <select
-                                            required
-                                            value={varProductId}
-                                            onChange={(e) => setVarProductId(e.target.value)}
-                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-2.5 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                        >
-                                            {products.map((p) => (
-                                                <option key={p.product_id} value={p.product_id}>
-                                                    {p.name}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label className="block text-xs font-medium text-zinc-600">
-                                            Variant Name (Size / Color) *
-                                        </label>
-                                        <input
-                                            type="text"
-                                            required
-                                            value={varName}
-                                            onChange={(e) => setVarName(e.target.value)}
-                                            placeholder="e.g., Large / Olive Wash"
-                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="block text-xs font-medium text-zinc-600">
-                                            Unique SKU *
-                                        </label>
-                                        <input
-                                            type="text"
-                                            required
-                                            value={varSku}
-                                            onChange={(e) => setVarSku(e.target.value.toUpperCase())}
-                                            placeholder="UD-CRG-OLV-L"
-                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 font-mono text-xs uppercase text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="block text-xs font-medium text-zinc-600">
-                                            Price Override (Optional KES)
-                                        </label>
-                                        <input
-                                            type="number"
-                                            min={1}
-                                            step="0.01"
-                                            value={varPriceOverride}
-                                            onChange={(e) => setVarPriceOverride(e.target.value)}
-                                            placeholder="Leave blank for base price"
-                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                        />
-                                    </div>
-                                </div>
-
-                                {canReceiveStock && (
-                                    <div className="rounded-2xl border border-zinc-200/80 bg-[#F4F5F9] p-4">
-                                        <p className="text-xs font-bold text-[#3B5BFD]">
-                                            Initial FIFO Stock Batch (Optional — makes item immediately purchasable)
-                                        </p>
-                                        <div className="mt-3 grid gap-3 sm:grid-cols-4">
-                                            <div>
-                                                <label className="block text-[11px] font-medium text-zinc-600">
-                                                    Batch Code
-                                                </label>
-                                                <input
-                                                    type="text"
-                                                    value={initBatchCode}
-                                                    onChange={(e) =>
-                                                        setInitBatchCode(e.target.value.toUpperCase())
-                                                    }
-                                                    className="mt-1 w-full rounded-xl border border-zinc-200 bg-white px-2.5 py-1.5 font-mono text-xs uppercase text-zinc-900"
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="block text-[11px] font-medium text-zinc-600">
-                                                    Initial Quantity
-                                                </label>
-                                                <input
-                                                    type="number"
-                                                    min={0}
-                                                    value={initQty}
-                                                    onChange={(e) => setInitQty(e.target.value)}
-                                                    className="mt-1 w-full rounded-xl border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900"
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="block text-[11px] font-medium text-zinc-600">
-                                                    Unit COGS Cost (KES)
-                                                </label>
-                                                <input
-                                                    type="number"
-                                                    min={1}
-                                                    step="0.01"
-                                                    value={initUnitCost}
-                                                    onChange={(e) => setInitUnitCost(e.target.value)}
-                                                    placeholder="1400"
-                                                    className="mt-1 w-full rounded-xl border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900"
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="block text-[11px] font-medium text-zinc-600">
-                                                    Supplier (Optional)
-                                                </label>
-                                                <input
-                                                    type="text"
-                                                    value={initSupplier}
-                                                    onChange={(e) => setInitSupplier(e.target.value)}
-                                                    placeholder="Gikomba / Nairobi Mill"
-                                                    className="mt-1 w-full rounded-xl border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900"
-                                                />
-                                            </div>
-                                        </div>
-                                    </div>
-                                )}
-
-                                <div className="flex justify-end">
-                                    <button
-                                        type="submit"
-                                        disabled={saving}
-                                        className="rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-                                    >
-                                        {saving ? "Saving Variant..." : "Save Variant & Stock"}
-                                    </button>
-                                </div>
-                            </form>
-                        )}
-
-                        {activeTab === "batch" && (
-                            <form
-                                onSubmit={handleReceiveStandaloneBatch}
-                                className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5"
-                            >
-                                <div className="lg:col-span-2">
-                                    <label className="block text-xs font-medium text-zinc-600">
-                                        Product Variant *
-                                    </label>
-                                    <select
-                                        required
-                                        value={batchVariantId}
-                                        onChange={(e) => setBatchVariantId(e.target.value)}
-                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-2.5 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                    >
-                                        {allVariants.map((v) => (
-                                            <option key={v.variant_id} value={v.variant_id}>
-                                                {v.product_name} — {v.variant_name} ({v.sku})
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-medium text-zinc-600">
-                                        Batch Code *
-                                    </label>
-                                    <input
-                                        type="text"
-                                        required
-                                        value={batchCode}
-                                        onChange={(e) =>
-                                            setBatchCode(e.target.value.toUpperCase())
-                                        }
-                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 font-mono text-xs uppercase text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-medium text-zinc-600">
-                                        Quantity *
-                                    </label>
-                                    <input
-                                        type="number"
-                                        min={1}
-                                        required
-                                        value={batchQty}
-                                        onChange={(e) => setBatchQty(e.target.value)}
-                                        placeholder="20"
-                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-medium text-zinc-600">
-                                        Unit Cost (KES) *
-                                    </label>
-                                    <div className="mt-1 flex gap-2">
-                                        <input
-                                            type="number"
-                                            min={1}
-                                            step="0.01"
-                                            required
-                                            value={batchUnitCost}
-                                            onChange={(e) => setBatchUnitCost(e.target.value)}
-                                            placeholder="1500"
-                                            className="w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                        />
-                                        <button
-                                            type="submit"
-                                            disabled={saving}
-                                            className="shrink-0 rounded-xl bg-[#3B5BFD] px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-                                        >
-                                            {saving ? "..." : "Receive"}
-                                        </button>
-                                    </div>
-                                </div>
-                            </form>
-                        )}
+                {/* Categories Management Strip */}
+                <div className="mt-6 rounded-2xl border border-zinc-200/70 bg-white p-5 shadow-2xs">
+                    <div className="flex items-center justify-between">
+                        <h2 className="text-xs font-extrabold uppercase tracking-wider text-zinc-950">
+                            Categories ({categories.length})
+                        </h2>
+                        <span className="text-xs text-zinc-400">
+                            Remove empty categories with the delete icon
+                        </span>
                     </div>
-                )}
 
+                    {categories.length === 0 ? (
+                        <p className="mt-3 text-xs text-zinc-400">
+                            No categories yet. Click &ldquo;New Category&rdquo; to create one.
+                        </p>
+                    ) : (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                            {categories.map((cat) => (
+                                <div
+                                    key={cat.category_id}
+                                    className="inline-flex items-center gap-2 rounded-full border border-zinc-200 bg-[#F4F5F9] py-1 pl-3.5 pr-2 text-xs font-semibold text-zinc-800"
+                                >
+                                    <span>{cat.name}</span>
+                                    <button
+                                        type="button"
+                                        title={`Delete category ${cat.name}`}
+                                        onClick={() =>
+                                            setDeleteTarget({
+                                                kind: "category",
+                                                id: cat.category_id,
+                                                name: cat.name,
+                                            })
+                                        }
+                                        className="rounded-full p-1 text-zinc-400 transition hover:bg-red-100 hover:text-red-600"
+                                    >
+                                        <Trash2 className="h-3 w-3" />
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+
+                {/* Live Storefront Catalogue Summary */}
+                <div className="mt-6 rounded-2xl border border-zinc-200/70 bg-white p-5 shadow-2xs">
+                    <div className="flex items-center justify-between">
+                        <h2 className="text-xs font-extrabold uppercase tracking-wider text-zinc-950">
+                            Storefront Products &amp; Variants ({products.length} products)
+                        </h2>
+                        <span className="text-xs text-zinc-400">
+                            {allVariants.length} total SKUs
+                        </span>
+                    </div>
+
+                    {products.length === 0 ? (
+                        <p className="mt-3 text-xs text-zinc-400">
+                            No products in catalogue yet. Click &ldquo;New Category&rdquo;
+                            then &ldquo;New Product&rdquo; to publish items.
+                        </p>
+                    ) : (
+                        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                            {products.map((prod) => (
+                                <div
+                                    key={prod.product_id}
+                                    className="rounded-xl border border-zinc-200/80 bg-[#F4F5F9]/70 p-3.5"
+                                >
+                                    <div className="flex items-start justify-between gap-2">
+                                        <div className="min-w-0">
+                                            <span className="text-[10px] font-bold uppercase tracking-wider text-[#3B5BFD]">
+                                                {prod.category_name}
+                                            </span>
+                                            <p className="truncate text-sm font-bold text-zinc-950">
+                                                {prod.name}
+                                            </p>
+                                        </div>
+                                        <div className="flex shrink-0 items-center gap-2">
+                                            <span className="text-xs font-extrabold text-zinc-900">
+                                                {formatKES(prod.base_price)}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                title={`Delete product ${prod.name}`}
+                                                onClick={() =>
+                                                    setDeleteTarget({
+                                                        kind: "product",
+                                                        id: prod.product_id,
+                                                        name: prod.name,
+                                                    })
+                                                }
+                                                className="rounded-lg p-1 text-zinc-400 transition hover:bg-red-100 hover:text-red-600"
+                                            >
+                                                <Trash2 className="h-3.5 w-3.5" />
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                                        {prod.variants.length === 0 ? (
+                                            <span className="text-[11px] text-amber-600">
+                                                No variants yet — click &ldquo;Add Variant&rdquo;
+                                            </span>
+                                        ) : (
+                                            prod.variants.map((v) => (
+                                                <span
+                                                    key={v.variant_id}
+                                                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white py-0.5 pl-2 pr-1 text-[11px] font-medium text-zinc-700"
+                                                >
+                                                    <span>
+                                                        {v.variant_name} ({v.sku}):{" "}
+                                                        <strong className="text-zinc-950">
+                                                            {v.available_stock}
+                                                        </strong>
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        title={`Delete variant ${v.variant_name} (${v.sku})`}
+                                                        onClick={() =>
+                                                            setDeleteTarget({
+                                                                kind: "variant",
+                                                                id: v.variant_id,
+                                                                name: `${prod.name} — ${v.variant_name} (${v.sku})`,
+                                                            })
+                                                        }
+                                                        className="rounded p-0.5 text-zinc-400 transition hover:bg-red-100 hover:text-red-600"
+                                                    >
+                                                        <Trash2 className="h-3 w-3" />
+                                                    </button>
+                                                </span>
+                                            ))
+                                        )}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+
+                {/* Inventory Stock Batches Table */}
                 <div className="mt-6 overflow-x-auto rounded-2xl border border-zinc-200/70 bg-white shadow-2xs">
                     <table className="w-full text-left text-sm">
                         <thead className="border-b border-zinc-100 bg-zinc-50/70 text-[11px] font-bold uppercase tracking-wider text-zinc-400">
                             <tr>
-                                <th className="px-5 py-3.5">Product / SKU</th>
+                                <th className="px-5 py-3.5">SKU / Product</th>
                                 <th className="px-5 py-3.5">Batch</th>
                                 <th className="px-5 py-3.5">Unit Cost</th>
-                                <th className="px-5 py-3.5">Remaining / Initial</th>
-                                <th className="px-5 py-3.5 text-right">Atomic Adjust</th>
+                                <th className="px-5 py-3.5">Remaining</th>
+                                <th className="px-5 py-3.5 text-right">Action</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-zinc-100">
@@ -879,12 +572,13 @@ export function InventoryPage() {
                                         colSpan={5}
                                         className="px-5 py-8 text-center text-zinc-400"
                                     >
-                                        No inventory batches found. Use the Catalog Studio above to add products and stock.
+                                        No stock batches recorded. Click &ldquo;Receive Stock
+                                        Batch&rdquo; to add stock.
                                     </td>
                                 </tr>
                             ) : (
                                 batches.map((batch) => {
-                                    const isBusy = busyBatchId === batch.batch_id;
+                                    const isLow = batch.remaining_quantity <= 5;
                                     return (
                                         <tr
                                             key={batch.batch_id}
@@ -892,16 +586,16 @@ export function InventoryPage() {
                                         >
                                             <td className="px-5 py-3.5">
                                                 <div className="font-bold text-zinc-950">
-                                                    {batch.product_name || "Variant"}
+                                                    {batch.product_name || "Product"}
                                                 </div>
-                                                <div className="text-xs text-zinc-500">
+                                                <div className="font-mono text-xs text-zinc-400">
                                                     {batch.sku || batch.variant_id.slice(0, 8)}
                                                     {batch.variant_name
                                                         ? ` • ${batch.variant_name}`
                                                         : ""}
                                                 </div>
                                             </td>
-                                            <td className="px-5 py-3.5 font-mono text-xs text-zinc-600">
+                                            <td className="px-5 py-3.5 font-mono text-xs text-zinc-500">
                                                 {batch.batch_code || batch.batch_id.slice(0, 8)}
                                             </td>
                                             <td className="px-5 py-3.5 text-zinc-700">
@@ -909,43 +603,24 @@ export function InventoryPage() {
                                             </td>
                                             <td className="px-5 py-3.5">
                                                 <span
-                                                    className={`font-extrabold ${batch.remaining_quantity > 5
-                                                            ? "text-emerald-600"
-                                                            : batch.remaining_quantity > 0
-                                                                ? "text-amber-600"
-                                                                : "text-rose-600"
+                                                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${isLow
+                                                        ? "bg-red-50 text-red-700"
+                                                        : "bg-emerald-50 text-emerald-700"
                                                         }`}
                                                 >
-                                                    {batch.remaining_quantity}
-                                                </span>
-                                                <span className="text-zinc-400">
-                                                    {" "}
-                                                    / {batch.initial_quantity}
+                                                    {batch.remaining_quantity} /{" "}
+                                                    {batch.initial_quantity}
                                                 </span>
                                             </td>
                                             <td className="px-5 py-3.5 text-right">
-                                                <div className="inline-flex items-center gap-1.5">
-                                                    <button
-                                                        type="button"
-                                                        disabled={
-                                                            isBusy || batch.remaining_quantity <= 0
-                                                        }
-                                                        onClick={() => handleDelta(batch, -1)}
-                                                        title="Decrement stock by 1"
-                                                        className="rounded-xl border border-zinc-200 bg-[#F4F5F9] p-1.5 text-zinc-600 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
-                                                    >
-                                                        <Minus className="h-3.5 w-3.5" />
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        disabled={isBusy}
-                                                        onClick={() => handleDelta(batch, 1)}
-                                                        title="Increment stock by 1"
-                                                        className="rounded-xl border border-zinc-200 bg-[#F4F5F9] p-1.5 text-zinc-600 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-600 disabled:opacity-40"
-                                                    >
-                                                        <Plus className="h-3.5 w-3.5" />
-                                                    </button>
-                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openAdjustModal(batch)}
+                                                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:border-[#3B5BFD] hover:text-[#3B5BFD]"
+                                                >
+                                                    <Sliders className="h-3.5 w-3.5" />
+                                                    Adjust
+                                                </button>
                                             </td>
                                         </tr>
                                     );
@@ -954,6 +629,499 @@ export function InventoryPage() {
                         </tbody>
                     </table>
                 </div>
+
+                {/* Confirmation Modal for Deleting Category / Product / Variant */}
+                <ConfirmDialog
+                    open={Boolean(deleteTarget)}
+                    danger
+                    busy={deletingItem}
+                    title={`Delete ${deleteTarget?.kind === "category"
+                        ? "Category"
+                        : deleteTarget?.kind === "product"
+                            ? "Product"
+                            : "Variant"
+                        }?`}
+                    message={
+                        deleteTarget?.kind === "product"
+                            ? `Are you sure you want to delete "${deleteTarget.name}"? It and all of its variants will be removed from the storefront. Past orders remain intact.`
+                            : deleteTarget?.kind === "category"
+                                ? `Are you sure you want to delete category "${deleteTarget.name}"? Only categories without active products can be removed.`
+                                : `Are you sure you want to delete variant "${deleteTarget?.name ?? ""}"? It will no longer appear for purchase.`
+                    }
+                    confirmLabel="Yes, Delete"
+                    onCancel={() => setDeleteTarget(null)}
+                    onConfirm={handleConfirmDelete}
+                />
+
+                {/* Modal 1: Create Category */}
+                {categoryModalOpen && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
+                        <form
+                            onSubmit={handleCreateCategory}
+                            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl"
+                        >
+                            <h2 className="text-lg font-extrabold text-zinc-950">
+                                New Category
+                            </h2>
+                            <p className="mt-1 text-xs text-zinc-500">
+                                Creates a storefront filter tab (e.g., Hoodies, Cargo
+                                Pants, Graphic Tees).
+                            </p>
+
+                            <div className="mt-4 space-y-4">
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Category Name
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={catName}
+                                        onChange={(e) => setCatName(e.target.value)}
+                                        placeholder="e.g., Heavyweight Hoodies"
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Description (Optional)
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={catDescription}
+                                        onChange={(e) => setCatDescription(e.target.value)}
+                                        placeholder="450 GSM brushed fleece drops"
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="mt-6 flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setCategoryModalOpen(false)}
+                                    className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingCategory}
+                                    className="rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                                >
+                                    {savingCategory ? "Saving..." : "Create Category"}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+
+                {/* Modal 2: Create Product */}
+                {productModalOpen && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
+                        <form
+                            onSubmit={handleCreateProduct}
+                            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl"
+                        >
+                            <h2 className="text-lg font-extrabold text-zinc-950">
+                                New Storefront Product
+                            </h2>
+                            <p className="mt-1 text-xs text-zinc-500">
+                                Publishes an active garment to the Urban Drift lookbook.
+                            </p>
+
+                            <div className="mt-4 space-y-4">
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Category
+                                    </label>
+                                    <select
+                                        required
+                                        value={prodCategoryId}
+                                        onChange={(e) => setProdCategoryId(e.target.value)}
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    >
+                                        <option value="">Select category...</option>
+                                        {categories.map((c) => (
+                                            <option
+                                                key={c.category_id}
+                                                value={c.category_id}
+                                            >
+                                                {c.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Product Name
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={prodName}
+                                        onChange={(e) => setProdName(e.target.value)}
+                                        placeholder="e.g., Washed Charcoal Boxy Hoodie"
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Base Selling Price (KES)
+                                    </label>
+                                    <input
+                                        type="number"
+                                        min={1}
+                                        step="0.01"
+                                        required
+                                        value={prodBasePrice}
+                                        onChange={(e) => setProdBasePrice(e.target.value)}
+                                        placeholder="3500"
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Description
+                                    </label>
+                                    <textarea
+                                        rows={2}
+                                        value={prodDescription}
+                                        onChange={(e) => setProdDescription(e.target.value)}
+                                        placeholder="Drop-shoulder silhouette, enzyme-washed cotton."
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    />
+                                </div>
+
+                                <label className="flex items-center gap-2 text-xs font-semibold text-zinc-700">
+                                    <input
+                                        type="checkbox"
+                                        checked={prodFeatured}
+                                        onChange={(e) => setProdFeatured(e.target.checked)}
+                                        className="h-4 w-4 rounded border-zinc-300 accent-[#3B5BFD]"
+                                    />
+                                    Highlight with &ldquo;New Drop&rdquo; badge
+                                </label>
+                            </div>
+
+                            <div className="mt-6 flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setProductModalOpen(false)}
+                                    className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingProduct}
+                                    className="rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                                >
+                                    {savingProduct ? "Publishing..." : "Publish Product"}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+
+                {/* Modal 3: Create Variant */}
+                {variantModalOpen && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
+                        <form
+                            onSubmit={handleCreateVariant}
+                            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl"
+                        >
+                            <h2 className="text-lg font-extrabold text-zinc-950">
+                                Add Product Variant / Size
+                            </h2>
+                            <p className="mt-1 text-xs text-zinc-500">
+                                Customers select variants when adding items to their bag.
+                            </p>
+
+                            <div className="mt-4 space-y-4">
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Parent Product
+                                    </label>
+                                    <select
+                                        required
+                                        value={varProductId}
+                                        onChange={(e) => setVarProductId(e.target.value)}
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    >
+                                        <option value="">Select product...</option>
+                                        {products.map((p) => (
+                                            <option
+                                                key={p.product_id}
+                                                value={p.product_id}
+                                            >
+                                                {p.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div>
+                                        <label className="block text-xs font-semibold text-zinc-700">
+                                            Variant Label / Size
+                                        </label>
+                                        <input
+                                            type="text"
+                                            required
+                                            value={varName}
+                                            onChange={(e) => setVarName(e.target.value)}
+                                            placeholder="e.g., Large / Charcoal"
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-semibold text-zinc-700">
+                                            SKU Code
+                                        </label>
+                                        <input
+                                            type="text"
+                                            required
+                                            value={varSku}
+                                            onChange={(e) => setVarSku(e.target.value)}
+                                            placeholder="UD-HD-CHR-L"
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 font-mono text-sm uppercase text-zinc-900"
+                                        />
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Price Override (KES, Optional)
+                                    </label>
+                                    <input
+                                        type="number"
+                                        min={1}
+                                        step="0.01"
+                                        value={varPriceOverride}
+                                        onChange={(e) =>
+                                            setVarPriceOverride(e.target.value)
+                                        }
+                                        placeholder="Leave blank to use product base price"
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="mt-6 flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setVariantModalOpen(false)}
+                                    className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingVariant}
+                                    className="rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                                >
+                                    {savingVariant ? "Saving..." : "Save Variant"}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+
+                {/* Modal 4: Receive Stock Batch */}
+                {batchModalOpen && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
+                        <form
+                            onSubmit={handleReceiveBatch}
+                            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl"
+                        >
+                            <h2 className="text-lg font-extrabold text-zinc-950">
+                                Receive Stock Batch (FIFO)
+                            </h2>
+                            <p className="mt-1 text-xs text-zinc-500">
+                                Adds sellable units and unit cost basis for COGS &amp;
+                                P&amp;L tracking.
+                            </p>
+
+                            <div className="mt-4 space-y-4">
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Product Variant (SKU)
+                                    </label>
+                                    <select
+                                        required
+                                        value={batchVariantId}
+                                        onChange={(e) =>
+                                            setBatchVariantId(e.target.value)
+                                        }
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    >
+                                        <option value="">Select variant...</option>
+                                        {allVariants.map((v) => (
+                                            <option
+                                                key={v.variant_id}
+                                                value={v.variant_id}
+                                            >
+                                                {v.productName} — {v.variant_name} ({v.sku})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div>
+                                        <label className="block text-xs font-semibold text-zinc-700">
+                                            Quantity Received
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            required
+                                            value={batchQty}
+                                            onChange={(e) => setBatchQty(e.target.value)}
+                                            placeholder="25"
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-semibold text-zinc-700">
+                                            Unit Cost (KES)
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            step="0.01"
+                                            required
+                                            value={batchUnitCost}
+                                            onChange={(e) =>
+                                                setBatchUnitCost(e.target.value)
+                                            }
+                                            placeholder="1450"
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                        />
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div>
+                                        <label className="block text-xs font-semibold text-zinc-700">
+                                            Batch Code
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={batchCode}
+                                            onChange={(e) => setBatchCode(e.target.value)}
+                                            placeholder="DROP-01"
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 font-mono text-sm uppercase text-zinc-900"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-semibold text-zinc-700">
+                                            Supplier (Optional)
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={batchSupplier}
+                                            onChange={(e) =>
+                                                setBatchSupplier(e.target.value)
+                                            }
+                                            placeholder="Local Textile Co."
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                        />
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="mt-6 flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setBatchModalOpen(false)}
+                                    className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingBatch}
+                                    className="rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                                >
+                                    {savingBatch ? "Receiving..." : "Receive Stock"}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+
+                {/* Modal 5: Atomic Adjustment */}
+                {selectedBatch && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
+                        <form
+                            onSubmit={handleAdjustSubmit}
+                            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl"
+                        >
+                            <h2 className="text-lg font-extrabold text-zinc-950">
+                                Atomic Stock Adjustment
+                            </h2>
+                            <p className="mt-1 text-xs text-zinc-500">
+                                {selectedBatch.product_name} ({selectedBatch.sku}) •
+                                Current remaining: {selectedBatch.remaining_quantity}
+                            </p>
+
+                            <div className="mt-4 space-y-4">
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Quantity Delta (+ to add, − to deduct)
+                                    </label>
+                                    <input
+                                        type="number"
+                                        step={1}
+                                        required
+                                        value={delta}
+                                        onChange={(e) => setDelta(e.target.value)}
+                                        placeholder="e.g., -2 or 5"
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Audit Reason
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required
+                                        minLength={3}
+                                        value={reason}
+                                        onChange={(e) => setReason(e.target.value)}
+                                        placeholder="e.g., Physical cycle count reconciliation"
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="mt-6 flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setSelectedBatch(null)}
+                                    className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={submittingAdj}
+                                    className="rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                                >
+                                    {submittingAdj ? "Recording..." : "Record Adjustment"}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                )}
             </div>
         </AdminLayout>
     );

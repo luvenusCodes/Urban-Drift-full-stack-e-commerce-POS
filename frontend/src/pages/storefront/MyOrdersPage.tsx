@@ -5,6 +5,7 @@ import {
     CheckCircle2,
     Package,
     RotateCcw,
+    Trash2,
     X,
 } from "lucide-react";
 import {
@@ -12,9 +13,11 @@ import {
     submitOrderReturn,
     type ReturnItemPayload,
 } from "../../api/orders";
+import { updateOrderStatus } from "../../api/admin";
 import { formatKES } from "../../api/catalogue";
 import type { Order } from "../../types/api";
 import { StorefrontNavbar } from "../../components/layout/StorefrontNavbar";
+import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 
 const STATUS_BADGES: Record<string, string> = {
     pending_payment: "border-amber-200 bg-amber-50 text-amber-800",
@@ -38,6 +41,9 @@ export function MyOrdersPage() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<string | null>(null);
+
+    const [orderToCancel, setOrderToCancel] = useState<Order | null>(null);
+    const [cancellingOrder, setCancellingOrder] = useState(false);
 
     const [returnOrder, setReturnOrder] = useState<Order | null>(null);
     const [returnReason, setReturnReason] = useState("");
@@ -65,6 +71,25 @@ export function MyOrdersPage() {
     useEffect(() => {
         loadOrders();
     }, []);
+
+    async function handleConfirmCancelOrder() {
+        if (!orderToCancel) return;
+        setCancellingOrder(true);
+        setError(null);
+        setFeedback(null);
+        try {
+            await updateOrderStatus(orderToCancel.order_id, "cancelled");
+            setFeedback(`Order ${orderToCancel.order_number} has been cancelled.`);
+            setOrderToCancel(null);
+            await loadOrders();
+        } catch (err) {
+            setError(
+                err instanceof Error ? err.message : "Unable to cancel order."
+            );
+        } finally {
+            setCancellingOrder(false);
+        }
+    }
 
     function openReturnModal(order: Order) {
         setReturnOrder(order);
@@ -199,6 +224,7 @@ export function MyOrdersPage() {
                             const canRequestReturn =
                                 RETURN_ELIGIBLE_STATUSES.has(order.status) &&
                                 (order.items?.length ?? 0) > 0;
+                            const canCancel = order.status === "pending_payment";
 
                             return (
                                 <div
@@ -265,22 +291,46 @@ export function MyOrdersPage() {
                                             <span />
                                         )}
 
-                                        {canRequestReturn && (
-                                            <button
-                                                type="button"
-                                                onClick={() => openReturnModal(order)}
-                                                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3.5 py-1.5 text-xs font-semibold text-zinc-800 transition hover:border-zinc-950 hover:bg-white"
-                                            >
-                                                <RotateCcw className="h-3.5 w-3.5" />
-                                                Request Return
-                                            </button>
-                                        )}
+                                        <div className="flex items-center gap-2">
+                                            {canCancel && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setOrderToCancel(order)}
+                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100"
+                                                >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                    Cancel Order
+                                                </button>
+                                            )}
+
+                                            {canRequestReturn && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openReturnModal(order)}
+                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3.5 py-1.5 text-xs font-semibold text-zinc-800 transition hover:border-zinc-950 hover:bg-white"
+                                                >
+                                                    <RotateCcw className="h-3.5 w-3.5" />
+                                                    Request Return
+                                                </button>
+                                            )}
+                                        </div>
                                     </div>
                                 </div>
                             );
                         })}
                     </div>
                 )}
+
+                <ConfirmDialog
+                    open={Boolean(orderToCancel)}
+                    danger
+                    busy={cancellingOrder}
+                    title={`Cancel Order ${orderToCancel?.order_number ?? ""}?`}
+                    message="Are you sure you want to cancel this order? Reserved items will be released and the order cannot be reopened."
+                    confirmLabel="Yes, Cancel Order"
+                    onCancel={() => setOrderToCancel(null)}
+                    onConfirm={handleConfirmCancelOrder}
+                />
 
                 {returnOrder && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4 backdrop-blur-xs">

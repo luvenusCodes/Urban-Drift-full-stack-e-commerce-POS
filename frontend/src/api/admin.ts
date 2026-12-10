@@ -159,6 +159,18 @@ export async function createProductVariant(
     return data;
 }
 
+export async function deleteCategory(categoryId: string): Promise<void> {
+    await apiClient.delete(`/catalogue/categories/${categoryId}`);
+}
+
+export async function deleteProduct(productId: string): Promise<void> {
+    await apiClient.delete(`/catalogue/products/${productId}`);
+}
+
+export async function deleteProductVariant(variantId: string): Promise<void> {
+    await apiClient.delete(`/catalogue/variants/${variantId}`);
+}
+
 export async function receiveStockBatch(
     payload: CreateStockBatchPayload
 ): Promise<InventoryBatch> {

@@ -146,7 +146,7 @@ export function HomePage() {
                 <section className="relative overflow-hidden rounded-2xl bg-[#EFECE6] px-6 py-10 sm:px-12 sm:py-14 lg:grid lg:grid-cols-12 lg:items-center lg:gap-8">
                     <div className="lg:col-span-6">
                         <span className="inline-block text-[11px] font-bold uppercase tracking-[0.24em] text-zinc-500">
-                            Nairobi • Curated Streetwear
+                            Curated Streetwear
                         </span>
                         <h1
                             style={{ fontFamily: "'Cinzel', Georgia, serif" }}
@@ -179,7 +179,7 @@ export function HomePage() {
 
                     {/* Minimalist Lookbook Rack Accent */}
                     <div className="mt-8 grid grid-cols-3 gap-3 lg:col-span-6 lg:mt-0">
-                        <div className="aspect-3/4 overflow-hidden rounded-xl bg-[#E3DFD7] p-4 flex flex-col justify-between">
+                        <div className="aspect-3/4 flex flex-col justify-between overflow-hidden rounded-xl bg-[#E3DFD7] p-4">
                             <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">
                                 01 / Utility
                             </span>
@@ -190,7 +190,7 @@ export function HomePage() {
                                 <p className="text-[11px] text-zinc-600">Heavy Cotton</p>
                             </div>
                         </div>
-                        <div className="aspect-3/4 translate-y-3 overflow-hidden rounded-xl bg-[#D8D3C8] p-4 flex flex-col justify-between">
+                        <div className="aspect-3/4 flex translate-y-3 flex-col justify-between overflow-hidden rounded-xl bg-[#D8D3C8] p-4">
                             <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-600">
                                 02 / Core
                             </span>
@@ -201,7 +201,7 @@ export function HomePage() {
                                 <p className="text-[11px] text-zinc-700">280 GSM</p>
                             </div>
                         </div>
-                        <div className="aspect-3/4 overflow-hidden rounded-xl bg-[#222224] p-4 text-white flex flex-col justify-between">
+                        <div className="aspect-3/4 flex flex-col justify-between overflow-hidden rounded-xl bg-[#222224] p-4 text-white">
                             <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-400">
                                 03 / Archive
                             </span>
@@ -571,10 +571,10 @@ export function HomePage() {
                         <Truck className="mt-0.5 h-5 w-5 shrink-0 text-zinc-900" />
                         <div>
                             <p className="text-xs font-bold text-zinc-950">
-                                Fast Nairobi Delivery
+                                Fast &amp; Convenient Delivery
                             </p>
                             <p className="mt-0.5 text-xs text-zinc-500">
-                                Same-day rider dispatch across Nairobi
+                                Reliable rider &amp; courier dispatch straight to you
                             </p>
                         </div>
                     </div>
@@ -585,7 +585,7 @@ export function HomePage() {
                                 7-Day Easy Returns
                             </p>
                             <p className="mt-0.5 text-xs text-zinc-500">
-                                Hassle-free size swaps & refunds
+                                Hassle-free size swaps &amp; refunds
                             </p>
                         </div>
                     </div>
@@ -607,7 +607,7 @@ export function HomePage() {
                                 M-Pesa Express Checkout
                             </p>
                             <p className="mt-0.5 text-xs text-zinc-500">
-                                Instant STK push, Airtel Money & Card
+                                Instant STK push, Airtel Money &amp; Card
                             </p>
                         </div>
                     </div>

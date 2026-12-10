@@ -62,13 +62,7 @@ async def list_orders(
     db: AsyncSession = Depends(get_db),
     _: dict[str, Any] = Depends(require_permission("orders:read")),
 ) -> list[OrderResponse]:
-    sql = """
-        SELECT order_id, order_number, channel, customer_name, customer_email,
-               customer_phone, delivery_town_or_county, delivery_notes, status,
-               subtotal_amount, discount_amount, delivery_fee, total_amount,
-               notes, created_by, placed_at
-        FROM orders
-    """
+    sql = "SELECT order_id FROM orders"
     params: dict[str, Any] = {"limit": min(max(limit, 1), 200)}
     if status_filter:
         sql += " WHERE status = :status"
@@ -78,7 +72,12 @@ async def list_orders(
     sql += " ORDER BY placed_at DESC LIMIT :limit"
 
     res = await db.execute(text(sql), params)
-    return [OrderResponse(**dict(row)) for row in res.mappings().all()]
+    orders: list[OrderResponse] = []
+    for row in res.mappings().all():
+        detail = await get_order_detail(db, row["order_id"])
+        if detail:
+            orders.append(detail)
+    return orders
 
 
 @router.get("/my", response_model=list[OrderResponse])
@@ -87,13 +86,16 @@ async def list_my_orders(
     db: AsyncSession = Depends(get_db),
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[OrderResponse]:
+    email = current_user.get("email")
+    user_id = current_user["user_id"]
+
     sql = """
-        SELECT order_id, order_number, channel, customer_name, customer_email,
-               customer_phone, delivery_town_or_county, delivery_notes, status,
-               subtotal_amount, discount_amount, delivery_fee, total_amount,
-               notes, created_by, placed_at
+        SELECT order_id
         FROM orders
-        WHERE (customer_email = :email OR created_by = :user_id)
+        WHERE (
+            (:email IS NOT NULL AND LOWER(customer_email) = LOWER(:email))
+            OR created_by = :user_id
+        )
           AND status IN ('paid', 'out_for_delivery', 'completed')
         ORDER BY placed_at DESC
         LIMIT :limit
@@ -101,12 +103,17 @@ async def list_my_orders(
     res = await db.execute(
         text(sql),
         {
-            "email": current_user.get("email"),
-            "user_id": current_user["user_id"],
+            "email": email,
+            "user_id": user_id,
             "limit": min(max(limit, 1), 200),
         },
     )
-    return [OrderResponse(**dict(row)) for row in res.mappings().all()]
+    orders: list[OrderResponse] = []
+    for row in res.mappings().all():
+        detail = await get_order_detail(db, row["order_id"])
+        if detail:
+            orders.append(detail)
+    return orders
 
 
 @router.get("/{order_id}", response_model=OrderResponse)
