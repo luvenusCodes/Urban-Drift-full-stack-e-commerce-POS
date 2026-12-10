@@ -6,6 +6,7 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY: str
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     # Safaricom Daraja M-Pesa STK Push
     MPESA_ENV: str = "sandbox"
@@ -15,6 +16,10 @@ class Settings(BaseSettings):
     MPESA_PASSKEY: str = ""
     MPESA_TRANSACTION_TYPE: str = "CustomerPaybillOnline"
     MPESA_CALLBACK_URL: str = ""
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip().rstrip("/") for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
 
     @property
     def mpesa_base_url(self) -> str:
