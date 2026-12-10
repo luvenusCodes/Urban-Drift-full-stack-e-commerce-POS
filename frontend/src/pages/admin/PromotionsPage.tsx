@@ -1,13 +1,27 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { AlertCircle, CheckCircle2, Plus, Tag } from "lucide-react";
+import { AlertCircle, CheckCircle2, Clock, Plus, Tag, Trash2 } from "lucide-react";
 import {
     createPromotion,
+    deletePromotion,
     fetchPromotions,
     togglePromotionStatus,
     type Promotion,
 } from "../../api/admin";
 import { formatKES } from "../../api/catalogue";
 import { AdminLayout } from "../../components/layout/AdminLayout";
+import { ConfirmDialog } from "../../components/common/ConfirmDialog";
+
+function toLocalDateTimeInput(date: Date): string {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+        date.getDate()
+    )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function isPromotionExpired(promo: Promotion): boolean {
+    if (!promo.expires_at) return false;
+    return new Date(promo.expires_at).getTime() <= Date.now();
+}
 
 export function PromotionsPage() {
     const [promotions, setPromotions] = useState<Promotion[]>([]);
@@ -23,7 +37,17 @@ export function PromotionsPage() {
     const [discountValue, setDiscountValue] = useState("10");
     const [minOrderAmount, setMinOrderAmount] = useState("0");
     const [maxUses, setMaxUses] = useState("");
+    const [startsAt, setStartsAt] = useState(() =>
+        toLocalDateTimeInput(new Date())
+    );
+    const [expiresAt, setExpiresAt] = useState(() => {
+        const nextWeek = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+        return toLocalDateTimeInput(nextWeek);
+    });
     const [creating, setCreating] = useState(false);
+
+    const [promoToDelete, setPromoToDelete] = useState<Promotion | null>(null);
+    const [deletingPromo, setDeletingPromo] = useState(false);
 
     async function loadPromos() {
         setLoading(true);
@@ -48,6 +72,11 @@ export function PromotionsPage() {
         e.preventDefault();
         if (!code.trim()) return;
 
+        if (startsAt && expiresAt && new Date(expiresAt) <= new Date(startsAt)) {
+            setError("Expiration date/time must be after the start date/time.");
+            return;
+        }
+
         setCreating(true);
         setError(null);
         setFeedback(null);
@@ -56,16 +85,18 @@ export function PromotionsPage() {
                 code: code.trim().toUpperCase(),
                 description: description.trim() || undefined,
                 discount_type: discountType,
-                discount_value: Number(discountValue),
-                min_order_amount: Number(minOrderAmount || 0),
-                max_uses: maxUses ? Number(maxUses) : null,
+                discount_value: Math.round(Number(discountValue)),
+                min_order_amount: Math.round(Number(minOrderAmount || 0)),
+                max_uses_total: maxUses ? Number(maxUses) : null,
+                starts_at: startsAt ? new Date(startsAt).toISOString() : null,
+                expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
                 is_active: true,
             });
             setPromotions((prev) => [created, ...prev]);
             setCode("");
             setDescription("");
             setMaxUses("");
-            setFeedback(`Promo code ${created.code} created and active.`);
+            setFeedback(`Promo code ${created.code} created and scheduled.`);
         } catch (err) {
             setError(
                 err instanceof Error ? err.message : "Failed to create promotion."
@@ -76,6 +107,15 @@ export function PromotionsPage() {
     }
 
     async function handleToggleActive(promo: Promotion) {
+        if (isPromotionExpired(promo) && !promo.is_active) {
+            setError(
+                `Promo ${promo.code} has passed its expiration date (${new Date(
+                    promo.expires_at!
+                ).toLocaleString("en-KE")}) and remains inactive.`
+            );
+            return;
+        }
+
         setError(null);
         try {
             const updated = await togglePromotionStatus(
@@ -92,6 +132,28 @@ export function PromotionsPage() {
         }
     }
 
+    async function handleConfirmDeletePromo() {
+        if (!promoToDelete) return;
+        setDeletingPromo(true);
+        setError(null);
+        setFeedback(null);
+        try {
+            await deletePromotion(promoToDelete.promotion_id);
+            setPromotions((prev) =>
+                prev.filter((p) => p.promotion_id !== promoToDelete.promotion_id)
+            );
+            setFeedback(`Promo code ${promoToDelete.code} deleted.`);
+            setPromoToDelete(null);
+        } catch (err) {
+            setError(
+                err instanceof Error ? err.message : "Failed to delete promotion."
+            );
+            setPromoToDelete(null);
+        } finally {
+            setDeletingPromo(false);
+        }
+    }
+
     return (
         <AdminLayout>
             <div className="mx-auto max-w-6xl">
@@ -100,7 +162,8 @@ export function PromotionsPage() {
                         Promotions
                     </h1>
                     <p className="mt-1 text-xs text-zinc-500">
-                        Create percentage or fixed KES discount codes and track redemptions.
+                        Create scheduled percentage or fixed KES discount codes and track
+                        redemptions.
                     </p>
                 </div>
 
@@ -123,7 +186,7 @@ export function PromotionsPage() {
                     className="mt-6 rounded-2xl border border-zinc-200/70 bg-white p-6 shadow-2xs"
                 >
                     <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-500">
-                        New Promo Code
+                        New Scheduled Promo Code
                     </h2>
                     <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
                         <div className="lg:col-span-1">
@@ -178,7 +241,7 @@ export function PromotionsPage() {
                             <input
                                 type="number"
                                 min={1}
-                                step="0.01"
+                                step={1}
                                 required
                                 value={discountValue}
                                 onChange={(e) => setDiscountValue(e.target.value)}
@@ -193,6 +256,7 @@ export function PromotionsPage() {
                             <input
                                 type="number"
                                 min={0}
+                                step={1}
                                 value={minOrderAmount}
                                 onChange={(e) => setMinOrderAmount(e.target.value)}
                                 className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
@@ -200,10 +264,35 @@ export function PromotionsPage() {
                         </div>
                     </div>
 
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-2">
-                            <label className="text-xs font-medium text-zinc-500">
-                                Max Uses (optional):
+                    <div className="mt-4 grid gap-4 border-t border-zinc-100 pt-4 sm:grid-cols-2 lg:grid-cols-4">
+                        <div>
+                            <label className="block text-xs font-medium text-zinc-600">
+                                Starts At *
+                            </label>
+                            <input
+                                type="datetime-local"
+                                required
+                                value={startsAt}
+                                onChange={(e) => setStartsAt(e.target.value)}
+                                className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
+                            />
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-medium text-zinc-600">
+                                Expires At (Auto-Deactivates)
+                            </label>
+                            <input
+                                type="datetime-local"
+                                value={expiresAt}
+                                onChange={(e) => setExpiresAt(e.target.value)}
+                                className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
+                            />
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-medium text-zinc-600">
+                                Max Uses (Optional)
                             </label>
                             <input
                                 type="number"
@@ -211,18 +300,20 @@ export function PromotionsPage() {
                                 value={maxUses}
                                 onChange={(e) => setMaxUses(e.target.value)}
                                 placeholder="Unlimited"
-                                className="w-28 rounded-xl border border-zinc-200 bg-[#F4F5F9] px-2.5 py-1.5 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
+                                className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
                             />
                         </div>
 
-                        <button
-                            type="submit"
-                            disabled={creating}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-                        >
-                            <Plus className="h-3.5 w-3.5" />
-                            {creating ? "Creating..." : "Create Promo"}
-                        </button>
+                        <div className="flex items-end justify-end">
+                            <button
+                                type="submit"
+                                disabled={creating}
+                                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#3B5BFD] px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 sm:w-auto"
+                            >
+                                <Plus className="h-3.5 w-3.5" />
+                                {creating ? "Creating..." : "Create Promo"}
+                            </button>
+                        </div>
                     </div>
                 </form>
 
@@ -232,9 +323,9 @@ export function PromotionsPage() {
                             <tr>
                                 <th className="px-5 py-3.5">Code</th>
                                 <th className="px-5 py-3.5">Discount</th>
-                                <th className="px-5 py-3.5">Min Order</th>
+                                <th className="px-5 py-3.5">Active Window</th>
                                 <th className="px-5 py-3.5">Usage</th>
-                                <th className="px-5 py-3.5 text-right">Status</th>
+                                <th className="px-5 py-3.5 text-right">Status &amp; Actions</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-zinc-100">
@@ -257,52 +348,120 @@ export function PromotionsPage() {
                                     </td>
                                 </tr>
                             ) : (
-                                promotions.map((promo) => (
-                                    <tr
-                                        key={promo.promotion_id}
-                                        className="hover:bg-[#F4F5F9]/60"
-                                    >
-                                        <td className="px-5 py-3.5">
-                                            <span className="inline-flex items-center gap-1.5 font-mono font-bold text-[#3B5BFD]">
-                                                <Tag className="h-3.5 w-3.5" />
-                                                {promo.code}
-                                            </span>
-                                            {promo.description && (
-                                                <p className="text-xs text-zinc-500">
-                                                    {promo.description}
+                                promotions.map((promo) => {
+                                    const expired = isPromotionExpired(promo);
+                                    const effectivelyActive = promo.is_active && !expired;
+
+                                    return (
+                                        <tr
+                                            key={promo.promotion_id}
+                                            className="hover:bg-[#F4F5F9]/60"
+                                        >
+                                            <td className="px-5 py-3.5">
+                                                <span className="inline-flex items-center gap-1.5 font-mono font-bold text-[#3B5BFD]">
+                                                    <Tag className="h-3.5 w-3.5" />
+                                                    {promo.code}
+                                                </span>
+                                                {promo.description && (
+                                                    <p className="text-xs text-zinc-500">
+                                                        {promo.description}
+                                                    </p>
+                                                )}
+                                                <p className="text-[11px] text-zinc-400">
+                                                    Min order: {formatKES(promo.min_order_amount)}
                                                 </p>
-                                            )}
-                                        </td>
-                                        <td className="px-5 py-3.5 font-bold text-zinc-950">
-                                            {promo.discount_type === "percentage"
-                                                ? `${promo.discount_value}% OFF`
-                                                : `${formatKES(promo.discount_value)} OFF`}
-                                        </td>
-                                        <td className="px-5 py-3.5 text-xs text-zinc-600">
-                                            {formatKES(promo.min_order_amount)}
-                                        </td>
-                                        <td className="px-5 py-3.5 text-xs text-zinc-600">
-                                            {promo.current_uses}
-                                            {promo.max_uses ? ` / ${promo.max_uses}` : " uses"}
-                                        </td>
-                                        <td className="px-5 py-3.5 text-right">
-                                            <button
-                                                type="button"
-                                                onClick={() => handleToggleActive(promo)}
-                                                className={`rounded-full px-3 py-1 text-xs font-bold transition ${promo.is_active
-                                                        ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
-                                                        : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
-                                                    }`}
-                                            >
-                                                {promo.is_active ? "Active" : "Inactive"}
-                                            </button>
-                                        </td>
-                                    </tr>
-                                ))
+                                            </td>
+                                            <td className="px-5 py-3.5 font-bold text-zinc-950">
+                                                {promo.discount_type === "percentage"
+                                                    ? `${promo.discount_value}% OFF`
+                                                    : `${formatKES(promo.discount_value)} OFF`}
+                                            </td>
+                                            <td className="px-5 py-3.5 text-xs text-zinc-600">
+                                                <div className="flex items-start gap-1.5">
+                                                    <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                                                    <div>
+                                                        <div>
+                                                            From:{" "}
+                                                            {promo.starts_at
+                                                                ? new Date(
+                                                                    promo.starts_at
+                                                                ).toLocaleString("en-KE", {
+                                                                    dateStyle: "medium",
+                                                                    timeStyle: "short",
+                                                                })
+                                                                : "Immediate"}
+                                                        </div>
+                                                        <div
+                                                            className={
+                                                                expired
+                                                                    ? "font-semibold text-red-600"
+                                                                    : "text-zinc-500"
+                                                            }
+                                                        >
+                                                            Until:{" "}
+                                                            {promo.expires_at
+                                                                ? new Date(
+                                                                    promo.expires_at
+                                                                ).toLocaleString("en-KE", {
+                                                                    dateStyle: "medium",
+                                                                    timeStyle: "short",
+                                                                })
+                                                                : "No expiry"}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </td>
+                                            <td className="px-5 py-3.5 text-xs text-zinc-600">
+                                                {promo.current_uses}
+                                                {promo.max_uses ? ` / ${promo.max_uses}` : " uses"}
+                                            </td>
+                                            <td className="px-5 py-3.5 text-right">
+                                                <div className="inline-flex items-center gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleToggleActive(promo)}
+                                                        className={`rounded-full px-3 py-1 text-xs font-bold transition ${expired
+                                                                ? "bg-red-50 text-red-700"
+                                                                : effectivelyActive
+                                                                    ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
+                                                                    : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
+                                                            }`}
+                                                    >
+                                                        {expired
+                                                            ? "Expired (Inactive)"
+                                                            : effectivelyActive
+                                                                ? "Active"
+                                                                : "Inactive"}
+                                                    </button>
+
+                                                    <button
+                                                        type="button"
+                                                        title={`Delete promo ${promo.code}`}
+                                                        onClick={() => setPromoToDelete(promo)}
+                                                        className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-red-50 hover:text-red-600"
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    </button>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    );
+                                })
                             )}
                         </tbody>
                     </table>
                 </div>
+
+                <ConfirmDialog
+                    open={Boolean(promoToDelete)}
+                    danger
+                    busy={deletingPromo}
+                    title={`Delete Promo Code ${promoToDelete?.code ?? ""}?`}
+                    message="This promo code will be permanently deleted and customers will no longer be able to redeem it at checkout."
+                    confirmLabel="Yes, Delete Promo"
+                    onCancel={() => setPromoToDelete(null)}
+                    onConfirm={handleConfirmDeletePromo}
+                />
             </div>
         </AdminLayout>
     );

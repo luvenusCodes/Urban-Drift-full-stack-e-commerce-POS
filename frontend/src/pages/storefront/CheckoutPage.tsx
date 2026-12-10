@@ -140,6 +140,17 @@ export function CheckoutPage() {
             });
 
             if (paymentProvider === "mpesa") {
+                const backendTotal = Number(order.total_amount ?? 0);
+                const payableAmount = Math.round(
+                    Number.isFinite(backendTotal) && backendTotal > 0
+                        ? backendTotal
+                        : finalTotal
+                );
+
+                if (payableAmount <= 0) {
+                    throw new Error("Order payable amount must be greater than KES 0.");
+                }
+
                 await initiateMpesaStkPush({
                     order_id: order.order_id,
                     phone_number: formattedPhone,

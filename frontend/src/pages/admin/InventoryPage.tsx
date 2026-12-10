@@ -6,6 +6,7 @@ import {
     Layers,
     PackagePlus,
     Plus,
+    RefreshCw,
     Sliders,
     Trash2,
 } from "lucide-react";
@@ -37,6 +38,31 @@ function slugify(value: string): string {
         .trim()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-+|-+$/g, "");
+}
+
+function generateAutoSku(productName: string, variantName: string): string {
+    const prodCode = productName
+        .replace(/[^a-zA-Z0-9]/g, "")
+        .toUpperCase()
+        .slice(0, 4)
+        .padEnd(3, "X");
+    const varCode = variantName
+        .replace(/[^a-zA-Z0-9]/g, "")
+        .toUpperCase()
+        .slice(0, 4)
+        .padEnd(2, "V");
+    const rand = Math.floor(1000 + Math.random() * 9000);
+    return `UD-${prodCode}-${varCode}-${rand}`;
+}
+
+function generateAutoBatchCode(): string {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const dateStamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(
+        d.getDate()
+    )}`;
+    const rand = Math.floor(100 + Math.random() * 900);
+    return `BCH-${dateStamp}-${rand}`;
 }
 
 type DeleteTarget =
@@ -80,13 +106,14 @@ export function InventoryPage() {
     // Variant Form
     const [varProductId, setVarProductId] = useState("");
     const [varSku, setVarSku] = useState("");
+    const [skuManuallyEdited, setSkuManuallyEdited] = useState(false);
     const [varName, setVarName] = useState("");
     const [varPriceOverride, setVarPriceOverride] = useState("");
     const [savingVariant, setSavingVariant] = useState(false);
 
     // Stock Batch Form
     const [batchVariantId, setBatchVariantId] = useState("");
-    const [batchCode, setBatchCode] = useState("");
+    const [batchCode, setBatchCode] = useState(() => generateAutoBatchCode());
     const [batchUnitCost, setBatchUnitCost] = useState("");
     const [batchQty, setBatchQty] = useState("");
     const [batchSupplier, setBatchSupplier] = useState("");
@@ -136,12 +163,39 @@ export function InventoryPage() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    // Keep SKU auto-generated whenever parent product or variant label changes unless manually overridden
+    useEffect(() => {
+        if (skuManuallyEdited) return;
+        const parentProduct = products.find((p) => p.product_id === varProductId);
+        if (!parentProduct && !varName.trim()) {
+            setVarSku("");
+            return;
+        }
+        setVarSku(
+            generateAutoSku(parentProduct?.name ?? "ITEM", varName || "STD")
+        );
+    }, [varProductId, varName, products, skuManuallyEdited]);
+
     const allVariants = products.flatMap((p) =>
         p.variants.map((v) => ({
             ...v,
             productName: p.name,
         }))
     );
+
+    function openVariantModal() {
+        setSkuManuallyEdited(false);
+        setVarName("");
+        setVarPriceOverride("");
+        const parentProduct = products.find((p) => p.product_id === varProductId);
+        setVarSku(generateAutoSku(parentProduct?.name ?? "ITEM", "STD"));
+        setVariantModalOpen(true);
+    }
+
+    function openBatchModal() {
+        setBatchCode(generateAutoBatchCode());
+        setBatchModalOpen(true);
+    }
 
     async function handleConfirmDelete() {
         if (!deleteTarget) return;
@@ -241,18 +295,24 @@ export function InventoryPage() {
             setError("Create or select a parent product first.");
             return;
         }
+        const parentProduct = products.find((p) => p.product_id === varProductId);
+        const resolvedSku =
+            varSku.trim().toUpperCase() ||
+            generateAutoSku(parentProduct?.name ?? "ITEM", varName || "STD");
+
         setSavingVariant(true);
         setError(null);
         setFeedback(null);
         try {
             const created = await createProductVariant(varProductId, {
-                sku: varSku.trim().toUpperCase(),
+                sku: resolvedSku,
                 variant_name: varName.trim(),
                 price_override: varPriceOverride ? Number(varPriceOverride) : null,
                 is_active: true,
             });
             setFeedback(`Variant "${created.variant_name}" (${created.sku}) added.`);
             setVarSku("");
+            setSkuManuallyEdited(false);
             setVarName("");
             setVarPriceOverride("");
             setVariantModalOpen(false);
@@ -280,14 +340,13 @@ export function InventoryPage() {
             await receiveStockBatch({
                 variant_id: batchVariantId,
                 batch_code:
-                    batchCode.trim().toUpperCase() ||
-                    `BATCH-${Date.now().toString().slice(-5)}`,
+                    batchCode.trim().toUpperCase() || generateAutoBatchCode(),
                 unit_cost: Number(batchUnitCost),
                 initial_quantity: Number(batchQty),
                 supplier_name: batchSupplier.trim() || null,
             });
             setFeedback(`Received ${batchQty} units into stock.`);
-            setBatchCode("");
+            setBatchCode(generateAutoBatchCode());
             setBatchUnitCost("");
             setBatchQty("");
             setBatchSupplier("");
@@ -376,7 +435,7 @@ export function InventoryPage() {
                         </button>
                         <button
                             type="button"
-                            onClick={() => setVariantModalOpen(true)}
+                            onClick={openVariantModal}
                             className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 shadow-2xs transition hover:border-zinc-300 hover:bg-zinc-50"
                         >
                             <Layers className="h-3.5 w-3.5 text-[#3B5BFD]" />
@@ -384,7 +443,7 @@ export function InventoryPage() {
                         </button>
                         <button
                             type="button"
-                            onClick={() => setBatchModalOpen(true)}
+                            onClick={openBatchModal}
                             className="inline-flex items-center gap-1.5 rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-700"
                         >
                             <Plus className="h-3.5 w-3.5" />
@@ -604,8 +663,8 @@ export function InventoryPage() {
                                             <td className="px-5 py-3.5">
                                                 <span
                                                     className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${isLow
-                                                        ? "bg-red-50 text-red-700"
-                                                        : "bg-emerald-50 text-emerald-700"
+                                                            ? "bg-red-50 text-red-700"
+                                                            : "bg-emerald-50 text-emerald-700"
                                                         }`}
                                                 >
                                                     {batch.remaining_quantity} /{" "}
@@ -636,10 +695,10 @@ export function InventoryPage() {
                     danger
                     busy={deletingItem}
                     title={`Delete ${deleteTarget?.kind === "category"
-                        ? "Category"
-                        : deleteTarget?.kind === "product"
-                            ? "Product"
-                            : "Variant"
+                            ? "Category"
+                            : deleteTarget?.kind === "product"
+                                ? "Product"
+                                : "Variant"
                         }?`}
                     message={
                         deleteTarget?.kind === "product"
@@ -828,7 +887,7 @@ export function InventoryPage() {
                     </div>
                 )}
 
-                {/* Modal 3: Create Variant */}
+                {/* Modal 3: Create Variant (with Auto-Generated SKU) */}
                 {variantModalOpen && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
                         <form
@@ -839,7 +898,7 @@ export function InventoryPage() {
                                 Add Product Variant / Size
                             </h2>
                             <p className="mt-1 text-xs text-zinc-500">
-                                Customers select variants when adding items to their bag.
+                                SKU is auto-generated from the product and variant label.
                             </p>
 
                             <div className="mt-4 space-y-4">
@@ -880,16 +939,41 @@ export function InventoryPage() {
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-xs font-semibold text-zinc-700">
-                                            SKU Code
-                                        </label>
+                                        <div className="flex items-center justify-between">
+                                            <label className="block text-xs font-semibold text-zinc-700">
+                                                SKU (Auto)
+                                            </label>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    const parent = products.find(
+                                                        (p) => p.product_id === varProductId
+                                                    );
+                                                    setSkuManuallyEdited(false);
+                                                    setVarSku(
+                                                        generateAutoSku(
+                                                            parent?.name ?? "ITEM",
+                                                            varName || "STD"
+                                                        )
+                                                    );
+                                                }}
+                                                title="Regenerate SKU"
+                                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#3B5BFD] hover:underline"
+                                            >
+                                                <RefreshCw className="h-2.5 w-2.5" />
+                                                New
+                                            </button>
+                                        </div>
                                         <input
                                             type="text"
                                             required
                                             value={varSku}
-                                            onChange={(e) => setVarSku(e.target.value)}
-                                            placeholder="UD-HD-CHR-L"
-                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 font-mono text-sm uppercase text-zinc-900"
+                                            onChange={(e) => {
+                                                setSkuManuallyEdited(true);
+                                                setVarSku(e.target.value.toUpperCase());
+                                            }}
+                                            placeholder="UD-HOOD-LRG-4821"
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 font-mono text-xs uppercase text-zinc-900"
                                         />
                                     </div>
                                 </div>
@@ -932,7 +1016,7 @@ export function InventoryPage() {
                     </div>
                 )}
 
-                {/* Modal 4: Receive Stock Batch */}
+                {/* Modal 4: Receive Stock Batch (with Auto-Generated Batch Code) */}
                 {batchModalOpen && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
                         <form
@@ -1008,15 +1092,31 @@ export function InventoryPage() {
 
                                 <div className="grid grid-cols-2 gap-3">
                                     <div>
-                                        <label className="block text-xs font-semibold text-zinc-700">
-                                            Batch Code
-                                        </label>
+                                        <div className="flex items-center justify-between">
+                                            <label className="block text-xs font-semibold text-zinc-700">
+                                                Batch Code (Auto)
+                                            </label>
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setBatchCode(generateAutoBatchCode())
+                                                }
+                                                title="Regenerate Batch Code"
+                                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#3B5BFD] hover:underline"
+                                            >
+                                                <RefreshCw className="h-2.5 w-2.5" />
+                                                New
+                                            </button>
+                                        </div>
                                         <input
                                             type="text"
+                                            required
                                             value={batchCode}
-                                            onChange={(e) => setBatchCode(e.target.value)}
-                                            placeholder="DROP-01"
-                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 font-mono text-sm uppercase text-zinc-900"
+                                            onChange={(e) =>
+                                                setBatchCode(e.target.value.toUpperCase())
+                                            }
+                                            placeholder="BCH-20261210-492"
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 font-mono text-xs uppercase text-zinc-900"
                                         />
                                     </div>
                                     <div>

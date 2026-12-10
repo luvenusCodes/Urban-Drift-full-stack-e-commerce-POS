@@ -107,7 +107,9 @@ export interface CreatePromotionPayload {
     discount_type: "percentage" | "fixed_amount";
     discount_value: number;
     min_order_amount: number;
-    max_uses?: number | null;
+    max_uses_total?: number | null;
+    starts_at?: string | null;
+    expires_at?: string | null;
     is_active: boolean;
 }
 
@@ -257,4 +259,8 @@ export async function togglePromotionStatus(
         { is_active: isActive }
     );
     return data;
+}
+
+export async function deletePromotion(promotionId: string): Promise<void> {
+    await apiClient.delete(`/promotions/${promotionId}`);
 }
