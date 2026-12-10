@@ -206,9 +206,15 @@ export function CheckoutPage() {
 
             setActiveOrder(order);
 
+            const amountToCharge = Math.max(
+                1,
+                Math.round(Number(order.total_amount ?? finalTotal))
+            );
+
             const stkRes = await initiateMpesaStkPush({
                 order_id: order.order_id,
                 phone_number: normalizedPhone,
+                amount: amountToCharge,
             });
 
             setStkMessage(

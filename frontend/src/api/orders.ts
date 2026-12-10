@@ -24,6 +24,7 @@ export interface CreateOrderPayload {
 export interface MpesaStkPushPayload {
     order_id: string;
     phone_number: string;
+    amount: number;
 }
 
 export interface MpesaStkPushResponse {
@@ -87,7 +88,7 @@ export async function initiateMpesaStkPush(
     payload: MpesaStkPushPayload
 ): Promise<MpesaStkPushResponse> {
     const { data } = await apiClient.post<MpesaStkPushResponse>(
-        "/mpesa/stk-push",
+        "/payments/mpesa/stk-push",
         payload
     );
     return data;
