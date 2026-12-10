@@ -7,10 +7,18 @@ export interface CreateOrderItemPayload {
 }
 
 export interface CreateOrderPayload {
-    items: CreateOrderItemPayload[];
+    channel: "online" | "in_store";
+    customer_name: string;
+    customer_email?: string;
+    customer_phone: string;
+    delivery_town_or_county?: string;
+    delivery_notes?: string;
     promo_code?: string;
-    shipping_address: string;
+    discount_amount?: number;
+    delivery_fee?: number;
+    handoff_method: "shop_pickup" | "delivery";
     notes?: string;
+    items: CreateOrderItemPayload[];
 }
 
 export interface MpesaStkPushPayload {

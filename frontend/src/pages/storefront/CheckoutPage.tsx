@@ -29,6 +29,11 @@ export function CheckoutPage() {
     const { user } = useAuth();
     const navigate = useNavigate();
 
+    const [customerName, setCustomerName] = useState(user?.full_name ?? "");
+    const [customerEmail, setCustomerEmail] = useState(user?.email ?? "");
+    const [handoffMethod, setHandoffMethod] = useState<"delivery" | "shop_pickup">(
+        "delivery"
+    );
     const [shippingAddress, setShippingAddress] = useState("");
     const [notes, setNotes] = useState("");
     const [phoneInput, setPhoneInput] = useState(user?.phone_number ?? "");
@@ -54,6 +59,14 @@ export function CheckoutPage() {
         ? Number(appliedPromo.discount_applied ?? 0)
         : 0;
     const finalTotal = Math.max(0, subtotal - discountAmount);
+
+    useEffect(() => {
+        if (user) {
+            setCustomerName((prev) => prev || user.full_name || "");
+            setCustomerEmail((prev) => prev || user.email || "");
+            setPhoneInput((prev) => prev || user.phone_number || "");
+        }
+    }, [user]);
 
     useEffect(() => {
         return () => {
@@ -148,6 +161,11 @@ export function CheckoutPage() {
         e.preventDefault();
         setCheckoutError(null);
 
+        if (!customerName.trim()) {
+            setCheckoutError("Please enter your full name.");
+            return;
+        }
+
         const normalizedPhone = normalizeKenyanPhone(phoneInput);
         if (!/^254(7|1)\d{8}$/.test(normalizedPhone)) {
             setCheckoutError(
@@ -156,8 +174,8 @@ export function CheckoutPage() {
             return;
         }
 
-        if (!shippingAddress.trim()) {
-            setCheckoutError("Please enter a delivery address or pickup point.");
+        if (handoffMethod === "delivery" && !shippingAddress.trim()) {
+            setCheckoutError("Please enter a delivery town or address.");
             return;
         }
 
@@ -166,13 +184,24 @@ export function CheckoutPage() {
             const order =
                 activeOrder ??
                 (await createOrder({
+                    channel: "online",
+                    customer_name: customerName.trim(),
+                    customer_email: customerEmail.trim() || undefined,
+                    customer_phone: normalizedPhone,
+                    delivery_town_or_county:
+                        handoffMethod === "delivery"
+                            ? shippingAddress.trim()
+                            : "Nairobi (Shop Pickup)",
+                    delivery_notes: notes.trim() || undefined,
+                    promo_code: appliedPromo?.code,
+                    discount_amount: discountAmount,
+                    delivery_fee: 0,
+                    handoff_method: handoffMethod,
+                    notes: notes.trim() || undefined,
                     items: items.map((i) => ({
                         variant_id: i.variant_id,
                         quantity: i.quantity,
                     })),
-                    promo_code: appliedPromo?.code,
-                    shipping_address: shippingAddress.trim(),
-                    notes: notes.trim() || undefined,
                 }));
 
             setActiveOrder(order);
@@ -270,23 +299,86 @@ export function CheckoutPage() {
 
                             <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
                                 <h2 className="text-base font-bold text-white">
-                                    1. Delivery Details
+                                    1. Customer & Delivery Details
                                 </h2>
                                 <div className="mt-4 space-y-4">
+                                    <div className="grid gap-4 sm:grid-cols-2">
+                                        <div>
+                                            <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
+                                                Full Name
+                                            </label>
+                                            <input
+                                                type="text"
+                                                required
+                                                disabled={Boolean(activeOrder)}
+                                                value={customerName}
+                                                onChange={(e) => setCustomerName(e.target.value)}
+                                                placeholder="e.g., Jane Doe"
+                                                className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none disabled:opacity-60"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
+                                                Email (Optional)
+                                            </label>
+                                            <input
+                                                type="email"
+                                                disabled={Boolean(activeOrder)}
+                                                value={customerEmail}
+                                                onChange={(e) => setCustomerEmail(e.target.value)}
+                                                placeholder="jane@example.com"
+                                                className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none disabled:opacity-60"
+                                            />
+                                        </div>
+                                    </div>
+
                                     <div>
                                         <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
-                                            Delivery Address / Pickup Location
+                                            Handoff Method
                                         </label>
-                                        <textarea
-                                            rows={2}
-                                            required
-                                            disabled={Boolean(activeOrder)}
-                                            value={shippingAddress}
-                                            onChange={(e) => setShippingAddress(e.target.value)}
-                                            placeholder="e.g., Kilimani, Wood Avenue, Apt 4B, Nairobi"
-                                            className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none disabled:opacity-60"
-                                        />
+                                        <div className="mt-1.5 flex gap-3">
+                                            <button
+                                                type="button"
+                                                disabled={Boolean(activeOrder)}
+                                                onClick={() => setHandoffMethod("delivery")}
+                                                className={`flex-1 rounded-lg border px-3 py-2 text-xs font-semibold transition ${handoffMethod === "delivery"
+                                                        ? "border-amber-400 bg-amber-400/15 text-amber-300"
+                                                        : "border-zinc-700 bg-zinc-950 text-zinc-400 hover:border-zinc-600"
+                                                    }`}
+                                            >
+                                                Rider / Courier Delivery
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={Boolean(activeOrder)}
+                                                onClick={() => setHandoffMethod("shop_pickup")}
+                                                className={`flex-1 rounded-lg border px-3 py-2 text-xs font-semibold transition ${handoffMethod === "shop_pickup"
+                                                        ? "border-amber-400 bg-amber-400/15 text-amber-300"
+                                                        : "border-zinc-700 bg-zinc-950 text-zinc-400 hover:border-zinc-600"
+                                                    }`}
+                                            >
+                                                Shop Pickup
+                                            </button>
+                                        </div>
                                     </div>
+
+                                    {handoffMethod === "delivery" && (
+                                        <div>
+                                            <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
+                                                Town / County & Delivery Address
+                                            </label>
+                                            <textarea
+                                                rows={2}
+                                                required
+                                                disabled={Boolean(activeOrder)}
+                                                value={shippingAddress}
+                                                onChange={(e) => setShippingAddress(e.target.value)}
+                                                placeholder="e.g., Kilimani, Wood Avenue, Apt 4B, Nairobi"
+                                                className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none disabled:opacity-60"
+                                            />
+                                        </div>
+                                    )}
+
                                     <div>
                                         <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
                                             Delivery Notes (Optional)
