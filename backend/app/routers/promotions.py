@@ -2,6 +2,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -66,7 +67,9 @@ async def get_promotions(
         """)
     )
     await db.commit()
-    return await list_promotions(db, active_only=active_only)
+
+    promos = await list_promotions(db, active_only=active_only)
+    return [p for p in promos if not str(p.code).startswith("ARCHIVED_")]
 
 
 @router.patch(
@@ -91,28 +94,55 @@ async def delete_promotion(
     promotion_id: UUID,
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    res = await db.execute(
+    existing = await db.execute(
         text("""
-            DELETE FROM promotions
+            SELECT promotion_id, code
+            FROM promotions
             WHERE promotion_id = :promotion_id
-            RETURNING promotion_id
         """),
         {"promotion_id": promotion_id},
     )
-    if not res.first():
-        await db.rollback()
+    row = existing.mappings().first()
+    if not row:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Promotion not found.",
         )
-    await db.commit()
+
+    try:
+        await db.execute(
+            text("""
+                DELETE FROM promotions
+                WHERE promotion_id = :promotion_id
+            """),
+            {"promotion_id": promotion_id},
+        )
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        archived_code = f"ARCHIVED_{str(row['code'])[:18]}_{str(promotion_id)[:6]}"
+        await db.execute(
+            text("""
+                UPDATE promotions
+                SET code = :archived_code,
+                    is_active = FALSE,
+                    expires_at = NOW(),
+                    updated_at = NOW()
+                WHERE promotion_id = :promotion_id
+            """),
+            {
+                "promotion_id": promotion_id,
+                "archived_code": archived_code,
+            },
+        )
+        await db.commit()
+
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(
     "/validate",
     response_model=PromotionValidateResponse,
-    dependencies=[Depends(get_current_user)],
 )
 async def preview_promotion(
     payload: PromotionValidateRequest,

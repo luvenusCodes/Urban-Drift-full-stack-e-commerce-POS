@@ -49,8 +49,9 @@ export interface InventoryBatch {
 export interface InventoryAdjustmentPayload {
     variant_id: string;
     batch_id: string;
+    movement_type: "adjustment" | "damage_loss";
     quantity_delta: number;
-    reason: string;
+    notes?: string;
 }
 
 export interface CreateCategoryPayload {
@@ -69,6 +70,16 @@ export interface CreateProductPayload {
     base_price: number;
     status?: "draft" | "active" | "archived";
     is_featured?: boolean;
+    image_urls?: string[];
+}
+
+export interface UpdateProductPayload {
+    name?: string;
+    description?: string;
+    base_price?: number;
+    status?: "draft" | "active" | "archived";
+    is_featured?: boolean;
+    image_urls?: string[];
 }
 
 export interface CreateVariantPayload {
@@ -113,6 +124,15 @@ export interface CreatePromotionPayload {
     is_active: boolean;
 }
 
+export interface StaffUser {
+    user_id: string;
+    email: string;
+    full_name: string;
+    status: "active" | "suspended" | string;
+    roles: string[];
+    created_at: string;
+}
+
 function unwrapList<T>(data: unknown): T[] {
     if (Array.isArray(data)) return data as T[];
     if (data && typeof data === "object" && "items" in data) {
@@ -150,6 +170,26 @@ export async function createProduct(
     return data;
 }
 
+export async function updateProduct(
+    productId: string,
+    payload: UpdateProductPayload
+): Promise<Product> {
+    const { data } = await apiClient.patch<Product>(
+        `/catalogue/products/${productId}`,
+        payload
+    );
+    return data;
+}
+
+export async function updateBatchBuyingPrice(
+    batchId: string,
+    unitCost: number
+): Promise<void> {
+    await apiClient.patch(`/catalogue/batches/${batchId}/cost`, {
+        unit_cost: unitCost,
+    });
+}
+
 export async function createProductVariant(
     productId: string,
     payload: CreateVariantPayload
@@ -185,7 +225,7 @@ export async function receiveStockBatch(
 
 // -- Orders & Returns ---
 export async function fetchAllOrders(status?: string): Promise<Order[]> {
-    const params = status && status !== "all" ? { status } : undefined;
+    const params = status && status !== "all" ? { status_filter: status } : undefined;
     const { data } = await apiClient.get("/orders", { params });
     return unwrapList<Order>(data);
 }
@@ -227,9 +267,13 @@ export async function fetchInventoryBatches(): Promise<InventoryBatch[]> {
     }));
 }
 
-export async function adjustInventoryStock(
-    payload: InventoryAdjustmentPayload
-): Promise<unknown> {
+export async function adjustInventoryStock(payload: {
+    variant_id: string;
+    batch_id: string;
+    movement_type: "adjustment" | "damage_loss";
+    quantity_delta: number;
+    notes?: string;
+}) {
     const { data } = await apiClient.post("/inventory/adjustments", payload);
     return data;
 }
@@ -263,4 +307,41 @@ export async function togglePromotionStatus(
 
 export async function deletePromotion(promotionId: string): Promise<void> {
     await apiClient.delete(`/promotions/${promotionId}`);
+}
+
+export interface StaffUser {
+    user_id: string;
+    email: string;
+    full_name: string;
+    status: "active" | "suspended" | string;
+    roles: string[];
+    created_at: string;
+}
+
+export async function fetchStaffUsers(): Promise<StaffUser[]> {
+    const { data } = await apiClient.get("/users");
+    return unwrapList<StaffUser>(data);
+}
+
+export async function createStaffUser(payload: {
+    full_name: string;
+    email: string;
+    password: string;
+    role_name: "staff" | "owner";
+}): Promise<StaffUser> {
+    const { data } = await apiClient.post("/users", payload);
+    return data;
+}
+
+export async function updateStaffUser(
+    userId: string,
+    payload: {
+        full_name?: string;
+        status?: "active" | "suspended";
+        role_name?: "staff" | "owner";
+        password?: string;
+    }
+): Promise<StaffUser> {
+    const { data } = await apiClient.patch(`/users/${userId}`, payload);
+    return data;
 }

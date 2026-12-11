@@ -5,16 +5,19 @@ import {
     CheckCircle2,
     Package,
     RotateCcw,
+    Search,
     Trash2,
     X,
 } from "lucide-react";
 import {
     fetchMyOrders,
+    lookupGuestOrder,
     submitOrderReturn,
     type ReturnItemPayload,
 } from "../../api/orders";
 import { updateOrderStatus } from "../../api/admin";
 import { formatKES } from "../../api/catalogue";
+import { useAuth } from "../../context/AuthContext";
 import type { Order } from "../../types/api";
 import { StorefrontNavbar } from "../../components/layout/StorefrontNavbar";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
@@ -23,24 +26,39 @@ const STATUS_BADGES: Record<string, string> = {
     pending_payment: "border-amber-200 bg-amber-50 text-amber-800",
     paid: "border-emerald-200 bg-emerald-50 text-emerald-800",
     processing: "border-blue-200 bg-blue-50 text-blue-800",
-    shipped: "border-indigo-200 bg-indigo-50 text-indigo-800",
-    delivered: "border-emerald-200 bg-emerald-50 text-emerald-800",
+    out_for_delivery: "border-indigo-200 bg-indigo-50 text-indigo-800",
+    completed: "border-emerald-200 bg-emerald-50 text-emerald-800",
     cancelled: "border-red-200 bg-red-50 text-red-700",
     refunded: "border-zinc-200 bg-zinc-100 text-zinc-700",
 };
 
-const RETURN_ELIGIBLE_STATUSES = new Set(["paid", "delivered"]);
+const RETURN_ELIGIBLE_STATUSES = new Set([
+    "paid",
+    "out_for_delivery",
+    "completed",
+]);
 
 export function MyOrdersPage() {
     const location = useLocation();
-    const justOrderedNumber = (
-        location.state as { justOrderedNumber?: string } | null
-    )?.justOrderedNumber;
+    const { isAuthenticated } = useAuth();
+    const navState = location.state as {
+        justOrderedNumber?: string;
+        justOrderedContact?: string;
+    } | null;
 
     const [orders, setOrders] = useState<Order[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<string | null>(null);
+
+    // Guest Order Lookup State
+    const [guestOrderNumber, setGuestOrderNumber] = useState(
+        navState?.justOrderedNumber ?? ""
+    );
+    const [guestContact, setGuestContact] = useState(
+        navState?.justOrderedContact ?? ""
+    );
+    const [lookingUpGuest, setLookingUpGuest] = useState(false);
 
     const [orderToCancel, setOrderToCancel] = useState<Order | null>(null);
     const [cancellingOrder, setCancellingOrder] = useState(false);
@@ -57,8 +75,35 @@ export function MyOrdersPage() {
         setLoading(true);
         setError(null);
         try {
-            const list = await fetchMyOrders();
-            setOrders(list);
+            if (isAuthenticated) {
+                const list = await fetchMyOrders();
+                setOrders(list);
+                return;
+            }
+
+            // Guest mode: restore recent checkout order from state or sessionStorage
+            let lookupNum = navState?.justOrderedNumber ?? "";
+            let lookupContact = navState?.justOrderedContact ?? "";
+            if (!lookupNum || !lookupContact) {
+                const raw = sessionStorage.getItem("urban_drift_guest_order");
+                if (raw) {
+                    const parsed = JSON.parse(raw) as {
+                        order_number?: string;
+                        contact?: string;
+                    };
+                    lookupNum = parsed.order_number ?? "";
+                    lookupContact = parsed.contact ?? "";
+                }
+            }
+
+            if (lookupNum && lookupContact) {
+                setGuestOrderNumber(lookupNum);
+                setGuestContact(lookupContact);
+                const guestOrder = await lookupGuestOrder(lookupNum, lookupContact);
+                setOrders([guestOrder]);
+            } else {
+                setOrders([]);
+            }
         } catch (err) {
             setError(
                 err instanceof Error ? err.message : "Unable to load your orders."
@@ -70,7 +115,37 @@ export function MyOrdersPage() {
 
     useEffect(() => {
         loadOrders();
-    }, []);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isAuthenticated]);
+
+    async function handleGuestLookup(e: FormEvent) {
+        e.preventDefault();
+        if (!guestOrderNumber.trim() || !guestContact.trim()) return;
+
+        setLookingUpGuest(true);
+        setError(null);
+        setFeedback(null);
+        try {
+            const found = await lookupGuestOrder(guestOrderNumber, guestContact);
+            sessionStorage.setItem(
+                "urban_drift_guest_order",
+                JSON.stringify({
+                    order_number: found.order_number,
+                    contact: guestContact.trim(),
+                })
+            );
+            setOrders([found]);
+        } catch (err) {
+            setOrders([]);
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Could not find an order matching those details."
+            );
+        } finally {
+            setLookingUpGuest(false);
+        }
+    }
 
     async function handleConfirmCancelOrder() {
         if (!orderToCancel) return;
@@ -130,6 +205,7 @@ export function MyOrdersPage() {
         try {
             await submitOrderReturn(returnOrder.order_id, {
                 reason: returnReason.trim(),
+                contact: !isAuthenticated ? guestContact.trim() : undefined,
                 items: itemsToReturn,
             });
             setFeedback(
@@ -156,7 +232,7 @@ export function MyOrdersPage() {
                 <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
                         <h1 className="text-2xl font-extrabold tracking-tight text-zinc-950">
-                            My Orders
+                            {isAuthenticated ? "My Orders" : "Track Order & Returns"}
                         </h1>
                         <p className="mt-1 text-xs text-zinc-500">
                             Track your Urban Drift deliveries, payment status, and 7-day
@@ -171,12 +247,58 @@ export function MyOrdersPage() {
                     </Link>
                 </div>
 
-                {justOrderedNumber && (
+                {/* Guest Order Lookup Bar */}
+                {!isAuthenticated && (
+                    <form
+                        onSubmit={handleGuestLookup}
+                        className="mt-5 rounded-2xl border border-zinc-200 bg-[#F6F5F2] p-5"
+                    >
+                        <p className="text-xs font-extrabold uppercase tracking-wider text-zinc-950">
+                            Guest Order Lookup
+                        </p>
+                        <p className="mt-0.5 text-xs text-zinc-500">
+                            Checked out as a guest? Enter your Order Number and the M-Pesa
+                            phone number or email used at checkout.
+                        </p>
+                        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                            <input
+                                type="text"
+                                required
+                                value={guestOrderNumber}
+                                onChange={(e) =>
+                                    setGuestOrderNumber(e.target.value.toUpperCase())
+                                }
+                                placeholder="Order Number (e.g., UD-20261211-1234)"
+                                className="rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs uppercase text-zinc-950"
+                            />
+                            <input
+                                type="text"
+                                required
+                                value={guestContact}
+                                onChange={(e) => setGuestContact(e.target.value)}
+                                placeholder="Phone (0712345678) or Email"
+                                className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-950"
+                            />
+                            <button
+                                type="submit"
+                                disabled={lookingUpGuest}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-zinc-950 px-4 py-2 text-xs font-bold uppercase tracking-wider text-white hover:bg-zinc-800 disabled:opacity-50"
+                            >
+                                <Search className="h-3.5 w-3.5" />
+                                {lookingUpGuest ? "Searching..." : "Find Order"}
+                            </button>
+                        </div>
+                    </form>
+                )}
+
+                {navState?.justOrderedNumber && (
                     <div className="mt-5 flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
                         <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
                         <span>
                             Order{" "}
-                            <strong className="font-mono">{justOrderedNumber}</strong>{" "}
+                            <strong className="font-mono">
+                                {navState.justOrderedNumber}
+                            </strong>{" "}
                             placed! Complete the M-Pesa prompt on your phone if prompted.
                         </span>
                     </div>
@@ -198,7 +320,7 @@ export function MyOrdersPage() {
 
                 {loading ? (
                     <div className="mt-6 space-y-4">
-                        {[1, 2, 3].map((n) => (
+                        {[1, 2].map((n) => (
                             <div
                                 key={n}
                                 className="h-32 animate-pulse rounded-2xl bg-[#F6F5F2]"
@@ -209,10 +331,12 @@ export function MyOrdersPage() {
                     <div className="mt-8 rounded-2xl border border-zinc-200 bg-[#F6F5F2] p-12 text-center">
                         <Package className="mx-auto h-10 w-10 text-zinc-400" />
                         <p className="mt-3 text-base font-bold text-zinc-900">
-                            No orders yet
+                            No orders to display
                         </p>
                         <p className="mt-1 text-xs text-zinc-500">
-                            When you place an order, it will appear right here.
+                            {isAuthenticated
+                                ? "When you place an order, it will appear right here."
+                                : "Enter your Order Number and contact above to view or return a guest order."}
                         </p>
                     </div>
                 ) : (
@@ -224,7 +348,11 @@ export function MyOrdersPage() {
                             const canRequestReturn =
                                 RETURN_ELIGIBLE_STATUSES.has(order.status) &&
                                 (order.items?.length ?? 0) > 0;
-                            const canCancel = order.status === "pending_payment";
+                            const canCancel =
+                                isAuthenticated && order.status === "pending_payment";
+                            const placedDate =
+                                (order as { placed_at?: string; created_at?: string })
+                                    .placed_at ?? order.created_at;
 
                             return (
                                 <div
@@ -236,24 +364,26 @@ export function MyOrdersPage() {
                                             <span className="font-mono text-sm font-bold text-zinc-950">
                                                 {order.order_number}
                                             </span>
-                                            <p className="text-xs text-zinc-500">
-                                                Placed on{" "}
-                                                {new Date(order.created_at).toLocaleDateString(
-                                                    "en-KE",
-                                                    {
-                                                        year: "numeric",
-                                                        month: "short",
-                                                        day: "numeric",
-                                                    }
-                                                )}
-                                            </p>
+                                            {placedDate && (
+                                                <p className="text-xs text-zinc-500">
+                                                    Placed on{" "}
+                                                    {new Date(placedDate).toLocaleDateString(
+                                                        "en-KE",
+                                                        {
+                                                            year: "numeric",
+                                                            month: "short",
+                                                            day: "numeric",
+                                                        }
+                                                    )}
+                                                </p>
+                                            )}
                                         </div>
 
                                         <div className="flex items-center gap-3">
                                             <span
                                                 className={`rounded-full border px-3 py-1 text-xs font-semibold uppercase tracking-wider ${badgeStyle}`}
                                             >
-                                                {order.status.replace("_", " ")}
+                                                {order.status.replace(/_/g, " ")}
                                             </span>
                                             <span className="text-base font-extrabold text-zinc-950">
                                                 {formatKES(order.total_amount)}
@@ -263,29 +393,57 @@ export function MyOrdersPage() {
 
                                     {order.items && order.items.length > 0 && (
                                         <ul className="mt-3 divide-y divide-zinc-100 text-sm">
-                                            {order.items.map((item) => (
-                                                <li
-                                                    key={item.order_item_id}
-                                                    className="flex justify-between py-2 text-zinc-700"
-                                                >
-                                                    <span>
-                                                        {item.product_name}{" "}
-                                                        <span className="text-xs text-zinc-500">
-                                                            ({item.sku}) × {item.quantity}
+                                            {order.items.map((item) => {
+                                                const itemName =
+                                                    (
+                                                        item as {
+                                                            product_name_snapshot?: string;
+                                                            product_name?: string;
+                                                        }
+                                                    ).product_name_snapshot ?? item.product_name;
+                                                const itemSku =
+                                                    (
+                                                        item as {
+                                                            sku_snapshot?: string;
+                                                            sku?: string;
+                                                        }
+                                                    ).sku_snapshot ?? item.sku;
+
+                                                return (
+                                                    <li
+                                                        key={item.order_item_id}
+                                                        className="flex justify-between py-2 text-zinc-700"
+                                                    >
+                                                        <span>
+                                                            {itemName}{" "}
+                                                            <span className="text-xs text-zinc-500">
+                                                                ({itemSku}) × {item.quantity}
+                                                            </span>
                                                         </span>
-                                                    </span>
-                                                    <span className="font-semibold text-zinc-900">
-                                                        {formatKES(item.line_total)}
-                                                    </span>
-                                                </li>
-                                            ))}
+                                                        <span className="font-semibold text-zinc-900">
+                                                            {formatKES(item.line_total)}
+                                                        </span>
+                                                    </li>
+                                                );
+                                            })}
                                         </ul>
                                     )}
 
                                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                                        {order.shipping_address ? (
+                                        {order.shipping_address ||
+                                            (
+                                                order as {
+                                                    delivery_town_or_county?: string | null;
+                                                }
+                                            ).delivery_town_or_county ? (
                                             <p className="text-xs text-zinc-500">
-                                                Delivery: {order.shipping_address}
+                                                Delivery:{" "}
+                                                {order.shipping_address ??
+                                                    (
+                                                        order as {
+                                                            delivery_town_or_county?: string;
+                                                        }
+                                                    ).delivery_town_or_county}
                                             </p>
                                         ) : (
                                             <span />
@@ -365,42 +523,59 @@ export function MyOrdersPage() {
                             )}
 
                             <div className="mt-4 space-y-2.5">
-                                {(returnOrder.items ?? []).map((item) => (
-                                    <div
-                                        key={item.order_item_id}
-                                        className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-[#F6F5F2] px-3.5 py-2.5 text-xs"
-                                    >
-                                        <div className="min-w-0 flex-1">
-                                            <p className="truncate font-bold text-zinc-950">
-                                                {item.product_name}
-                                            </p>
-                                            <p className="text-zinc-500">
-                                                SKU: {item.sku} • Ordered: {item.quantity}
-                                            </p>
+                                {(returnOrder.items ?? []).map((item) => {
+                                    const itemName =
+                                        (
+                                            item as {
+                                                product_name_snapshot?: string;
+                                                product_name?: string;
+                                            }
+                                        ).product_name_snapshot ?? item.product_name;
+                                    const itemSku =
+                                        (
+                                            item as {
+                                                sku_snapshot?: string;
+                                                sku?: string;
+                                            }
+                                        ).sku_snapshot ?? item.sku;
+
+                                    return (
+                                        <div
+                                            key={item.order_item_id}
+                                            className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-[#F6F5F2] px-3.5 py-2.5 text-xs"
+                                        >
+                                            <div className="min-w-0 flex-1">
+                                                <p className="truncate font-bold text-zinc-950">
+                                                    {itemName}
+                                                </p>
+                                                <p className="text-zinc-500">
+                                                    SKU: {itemSku} • Ordered: {item.quantity}
+                                                </p>
+                                            </div>
+                                            <div className="flex items-center gap-2">
+                                                <label className="text-zinc-500">Return Qty:</label>
+                                                <input
+                                                    type="number"
+                                                    min={0}
+                                                    max={item.quantity}
+                                                    value={
+                                                        returnQuantities[item.order_item_id] ?? 0
+                                                    }
+                                                    onChange={(e) =>
+                                                        setReturnQuantities((prev) => ({
+                                                            ...prev,
+                                                            [item.order_item_id]: Math.min(
+                                                                item.quantity,
+                                                                Math.max(0, Number(e.target.value))
+                                                            ),
+                                                        }))
+                                                    }
+                                                    className="w-16 rounded-lg border border-zinc-300 bg-white px-2 py-1 text-center font-bold text-zinc-950"
+                                                />
+                                            </div>
                                         </div>
-                                        <div className="flex items-center gap-2">
-                                            <label className="text-zinc-500">Return Qty:</label>
-                                            <input
-                                                type="number"
-                                                min={0}
-                                                max={item.quantity}
-                                                value={
-                                                    returnQuantities[item.order_item_id] ?? 0
-                                                }
-                                                onChange={(e) =>
-                                                    setReturnQuantities((prev) => ({
-                                                        ...prev,
-                                                        [item.order_item_id]: Math.min(
-                                                            item.quantity,
-                                                            Math.max(0, Number(e.target.value))
-                                                        ),
-                                                    }))
-                                                }
-                                                className="w-16 rounded-lg border border-zinc-300 bg-white px-2 py-1 text-center font-bold text-zinc-950"
-                                            />
-                                        </div>
-                                    </div>
-                                ))}
+                                    );
+                                })}
                             </div>
 
                             <div className="mt-4">

@@ -21,6 +21,17 @@ import { StorefrontNavbar } from "../../components/layout/StorefrontNavbar";
 
 type SortMode = "featured" | "price_asc" | "price_desc";
 
+const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
+
+function isNewDropActive(product: Product): boolean {
+    if (!product.is_featured) return false;
+    const createdAt = (product as { created_at?: string | null }).created_at;
+    if (!createdAt) return true;
+    const createdMs = new Date(createdAt).getTime();
+    if (Number.isNaN(createdMs)) return true;
+    return Date.now() - createdMs <= FIVE_DAYS_MS;
+}
+
 export function HomePage() {
     const [categories, setCategories] = useState<Category[]>([]);
     const [products, setProducts] = useState<Product[]>([]);
@@ -119,7 +130,9 @@ export function HomePage() {
                 (a, b) => Number(b.base_price) - Number(a.base_price)
             );
         }
-        return list;
+        return [...list].sort(
+            (a, b) => Number(isNewDropActive(b)) - Number(isNewDropActive(a))
+        );
     }, [products, maxPrice, selectedVariantFilter, sortMode]);
 
     function clearAllFilters() {
@@ -224,8 +237,8 @@ export function HomePage() {
                         type="button"
                         onClick={() => setSelectedCategory("")}
                         className={`shrink-0 rounded-full px-5 py-2 text-xs font-semibold transition ${selectedCategory === ""
-                            ? "bg-zinc-950 text-white"
-                            : "bg-[#F6F5F2] text-zinc-700 hover:bg-zinc-200/70"
+                                ? "bg-zinc-950 text-white"
+                                : "bg-[#F6F5F2] text-zinc-700 hover:bg-zinc-200/70"
                             }`}
                     >
                         All Drops
@@ -236,8 +249,8 @@ export function HomePage() {
                             type="button"
                             onClick={() => setSelectedCategory(cat.category_id)}
                             className={`shrink-0 rounded-full px-5 py-2 text-xs font-semibold transition ${selectedCategory === cat.category_id
-                                ? "bg-zinc-950 text-white"
-                                : "bg-[#F6F5F2] text-zinc-700 hover:bg-zinc-200/70"
+                                    ? "bg-zinc-950 text-white"
+                                    : "bg-[#F6F5F2] text-zinc-700 hover:bg-zinc-200/70"
                                 }`}
                         >
                             {cat.name}
@@ -500,7 +513,7 @@ export function HomePage() {
                                                         <span className="rounded bg-zinc-900/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
                                                             Sold Out
                                                         </span>
-                                                    ) : product.is_featured ? (
+                                                    ) : isNewDropActive(product) ? (
                                                         <span className="rounded bg-white/95 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-zinc-900 shadow-xs">
                                                             New Drop
                                                         </span>

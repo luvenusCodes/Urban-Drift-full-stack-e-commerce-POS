@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { AlertCircle, CheckCircle2, RotateCcw, Trash2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, RotateCcw } from "lucide-react";
 import {
     fetchAllOrders,
     fetchAllReturns,
@@ -10,16 +10,24 @@ import {
 import { formatKES } from "../../api/catalogue";
 import type { Order } from "../../types/api";
 import { AdminLayout } from "../../components/layout/AdminLayout";
-import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 
 const ORDER_STATUSES = [
     "all",
     "pending_payment",
     "paid",
     "processing",
-    "shipped",
-    "delivered",
-    "cancelled",
+    "ready_for_pickup",
+    "out_for_delivery",
+    "completed",
+];
+
+const FULFILLMENT_OPTIONS = [
+    "pending_payment",
+    "paid",
+    "processing",
+    "ready_for_pickup",
+    "out_for_delivery",
+    "completed",
 ];
 
 export function OrdersReturnsPage() {
@@ -31,9 +39,6 @@ export function OrdersReturnsPage() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<string | null>(null);
-
-    const [orderToCancel, setOrderToCancel] = useState<Order | null>(null);
-    const [cancellingOrder, setCancellingOrder] = useState(false);
 
     const [selectedReturn, setSelectedReturn] = useState<OrderReturn | null>(
         null
@@ -69,7 +74,8 @@ export function OrdersReturnsPage() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [statusFilter]);
 
-    async function executeStatusChange(orderId: string, nextStatus: string) {
+    async function handleStatusChange(orderId: string, nextStatus: string) {
+        if (!FULFILLMENT_OPTIONS.includes(nextStatus)) return;
         setError(null);
         setFeedback(null);
         try {
@@ -77,30 +83,13 @@ export function OrdersReturnsPage() {
             setOrders((prev) =>
                 prev.map((o) => (o.order_id === orderId ? updated : o))
             );
-            setFeedback(`Order ${updated.order_number} updated to ${nextStatus}.`);
+            setFeedback(
+                `Order ${updated.order_number} updated to ${nextStatus.replace(/_/g, " ")}.`
+            );
         } catch (err) {
             setError(
                 err instanceof Error ? err.message : "Failed to update order status."
             );
-        }
-    }
-
-    function handleStatusSelect(order: Order, nextStatus: string) {
-        if (nextStatus === "cancelled" && order.status !== "cancelled") {
-            setOrderToCancel(order);
-            return;
-        }
-        void executeStatusChange(order.order_id, nextStatus);
-    }
-
-    async function confirmCancelOrder() {
-        if (!orderToCancel) return;
-        setCancellingOrder(true);
-        try {
-            await executeStatusChange(orderToCancel.order_id, "cancelled");
-            setOrderToCancel(null);
-        } finally {
-            setCancellingOrder(false);
         }
     }
 
@@ -203,7 +192,7 @@ export function OrdersReturnsPage() {
                                             : "border border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300"
                                         }`}
                                 >
-                                    {st.replace("_", " ")}
+                                    {st.replace(/_/g, " ")}
                                 </button>
                             ))}
                         </div>
@@ -213,11 +202,11 @@ export function OrdersReturnsPage() {
                                 <thead className="border-b border-zinc-100 bg-zinc-50/70 text-[11px] font-bold uppercase tracking-wider text-zinc-400">
                                     <tr>
                                         <th className="px-5 py-3.5">Order #</th>
+                                        <th className="px-5 py-3.5">Customer</th>
                                         <th className="px-5 py-3.5">Date</th>
                                         <th className="px-5 py-3.5">Items</th>
                                         <th className="px-5 py-3.5">Total</th>
-                                        <th className="px-5 py-3.5">Status</th>
-                                        <th className="px-5 py-3.5 text-right">Actions</th>
+                                        <th className="px-5 py-3.5">Fulfillment Stage</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-zinc-100">
@@ -240,58 +229,70 @@ export function OrdersReturnsPage() {
                                             </td>
                                         </tr>
                                     ) : (
-                                        orders.map((order) => (
-                                            <tr
-                                                key={order.order_id}
-                                                className="hover:bg-[#F4F5F9]/60"
-                                            >
-                                                <td className="px-5 py-3.5 font-mono font-bold text-[#3B5BFD]">
-                                                    {order.order_number}
-                                                </td>
-                                                <td className="px-5 py-3.5 text-xs text-zinc-500">
-                                                    {new Date(order.created_at).toLocaleDateString(
-                                                        "en-KE"
-                                                    )}
-                                                </td>
-                                                <td className="px-5 py-3.5 text-xs text-zinc-600">
-                                                    {order.items?.length ?? 0} line(s)
-                                                </td>
-                                                <td className="px-5 py-3.5 font-bold text-zinc-950">
-                                                    {formatKES(order.total_amount)}
-                                                </td>
-                                                <td className="px-5 py-3.5">
-                                                    <select
-                                                        value={order.status}
-                                                        onChange={(e) =>
-                                                            handleStatusSelect(order, e.target.value)
-                                                        }
-                                                        className="rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 text-xs font-semibold text-zinc-800 focus:border-[#3B5BFD] focus:outline-none"
-                                                    >
-                                                        {ORDER_STATUSES.filter((s) => s !== "all").map(
-                                                            (st) => (
-                                                                <option key={st} value={st}>
-                                                                    {st}
-                                                                </option>
+                                        orders.map((order) => {
+                                            const placedDate =
+                                                (
+                                                    order as {
+                                                        placed_at?: string;
+                                                        created_at?: string;
+                                                    }
+                                                ).placed_at ?? order.created_at;
+                                            const customerName =
+                                                (
+                                                    order as {
+                                                        customer_name?: string;
+                                                    }
+                                                ).customer_name ?? "Customer";
+
+                                            return (
+                                                <tr
+                                                    key={order.order_id}
+                                                    className="hover:bg-[#F4F5F9]/60"
+                                                >
+                                                    <td className="px-5 py-3.5 font-mono font-bold text-[#3B5BFD]">
+                                                        {order.order_number}
+                                                    </td>
+                                                    <td className="px-5 py-3.5 text-xs font-medium text-zinc-800">
+                                                        {customerName}
+                                                    </td>
+                                                    <td className="px-5 py-3.5 text-xs text-zinc-500">
+                                                        {placedDate
+                                                            ? new Date(placedDate).toLocaleDateString(
+                                                                "en-KE"
                                                             )
-                                                        )}
-                                                    </select>
-                                                </td>
-                                                <td className="px-5 py-3.5 text-right">
-                                                    {order.status !== "cancelled" &&
-                                                        order.status !== "delivered" && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => setOrderToCancel(order)}
-                                                                title="Cancel / Drop Order"
-                                                                className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100"
-                                                            >
-                                                                <Trash2 className="h-3.5 w-3.5" />
-                                                                Cancel
-                                                            </button>
-                                                        )}
-                                                </td>
-                                            </tr>
-                                        ))
+                                                            : "—"}
+                                                    </td>
+                                                    <td className="px-5 py-3.5 text-xs text-zinc-600">
+                                                        {order.items?.length ?? 0} line(s)
+                                                    </td>
+                                                    <td className="px-5 py-3.5 font-bold text-zinc-950">
+                                                        {formatKES(order.total_amount)}
+                                                    </td>
+                                                    <td className="px-5 py-3.5">
+                                                        <select
+                                                            value={
+                                                                FULFILLMENT_OPTIONS.includes(order.status)
+                                                                    ? order.status
+                                                                    : "paid"
+                                                            }
+                                                            onChange={(e) =>
+                                                                handleStatusChange(
+                                                                    order.order_id,
+                                                                    e.target.value
+                                                                )
+                                                            }
+                                                            className="rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 text-xs font-semibold capitalize text-zinc-800 focus:border-[#3B5BFD] focus:outline-none"
+                                                        >
+                                                            {FULFILLMENT_OPTIONS.map((st) => (
+                                                                <option key={st} value={st}>
+                                                                    {st.replace(/_/g, " ")}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })
                                     )}
                                 </tbody>
                             </table>
@@ -365,17 +366,6 @@ export function OrdersReturnsPage() {
                         </table>
                     </div>
                 )}
-
-                <ConfirmDialog
-                    open={Boolean(orderToCancel)}
-                    danger
-                    busy={cancellingOrder}
-                    title={`Cancel Order ${orderToCancel?.order_number ?? ""}?`}
-                    message="This will mark the order as cancelled and release any reserved stock back to available inventory. This action cannot be undone."
-                    confirmLabel="Yes, Cancel Order"
-                    onCancel={() => setOrderToCancel(null)}
-                    onConfirm={confirmCancelOrder}
-                />
 
                 {selectedReturn && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">

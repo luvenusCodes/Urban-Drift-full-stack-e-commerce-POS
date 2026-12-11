@@ -44,6 +44,8 @@ export interface Product {
     status: string;
     is_featured?: boolean;
     image_url?: string | null;
+    image_urls?: string[];
+    latest_unit_cost?: string | number | null;
     created_by?: string;
     created_at?: string;
     variants: ProductVariant[];

@@ -9,6 +9,7 @@ import {
     Receipt,
     Store,
     Tag,
+    Users,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 
@@ -18,6 +19,9 @@ interface AdminLayoutProps {
 
 export function AdminLayout({ children }: AdminLayoutProps) {
     const { user, logout, hasPermission } = useAuth();
+    const isOwner = Boolean(
+        user?.roles?.some((r) => r.toLowerCase() === "owner")
+    );
 
     const menuNavItems = [
         {
@@ -52,6 +56,12 @@ export function AdminLayout({ children }: AdminLayoutProps) {
             label: "Expenses",
             icon: Receipt,
             visible: true,
+        },
+        {
+            to: "/admin/staff",
+            label: "Staff Accounts",
+            icon: Users,
+            visible: isOwner,
         },
     ];
 
@@ -120,7 +130,7 @@ export function AdminLayout({ children }: AdminLayoutProps) {
 
                         <div>
                             <p className="hidden px-3 text-[10px] font-bold uppercase tracking-widest text-zinc-400 lg:block">
-                                Financial
+                                Financial &amp; Team
                             </p>
                             <nav className="flex gap-1.5 lg:mt-2 lg:flex-col">
                                 {financialNavItems

@@ -16,7 +16,7 @@ export interface CreateOrderPayload {
     promo_code?: string;
     discount_amount?: number;
     delivery_fee?: number;
-    handoff_method: "shop_pickup" | "delivery";
+    handoff_method: "shop_pickup" | "local_rider" | "parcel_courier" | "matatu_sac_courier";
     notes?: string;
     items: CreateOrderItemPayload[];
 }
@@ -44,6 +44,7 @@ export interface ReturnItemPayload {
 export interface CreateReturnPayload {
     items: ReturnItemPayload[];
     reason: string;
+    contact?: string;
 }
 
 function unwrapList<T>(data: unknown): T[] {
@@ -109,5 +110,18 @@ export async function submitOrderReturn(
     payload: CreateReturnPayload
 ): Promise<unknown> {
     const { data } = await apiClient.post(`/orders/${orderId}/returns`, payload);
+    return data;
+}
+
+export async function lookupGuestOrder(
+    orderNumber: string,
+    contact: string
+): Promise<Order> {
+    const { data } = await apiClient.get<Order>("/orders/lookup", {
+        params: {
+            order_number: orderNumber.trim().toUpperCase(),
+            contact: contact.trim(),
+        },
+    });
     return data;
 }

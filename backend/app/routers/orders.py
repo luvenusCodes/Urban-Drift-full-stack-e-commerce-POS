@@ -1,10 +1,14 @@
 from typing import Any
 from uuid import UUID
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
-from app.dependencies.auth import require_permission, get_current_user
+from app.dependencies.auth import (
+    get_current_user,
+    get_optional_current_user,
+    require_permission,
+)
 from app.schemas.orders import (
     DeliveryResponse,
     DeliveryUpdate,
@@ -29,6 +33,19 @@ from app.services.order_service import (
 router = APIRouter(prefix="/orders", tags=["Orders, Payments & Deliveries"])
 
 
+def _normalize_phone_digits(raw: str | None) -> str:
+    if not raw:
+        return ""
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if digits.startswith("254") and len(digits) == 12:
+        return digits
+    if digits.startswith("0") and len(digits) == 10:
+        return f"254{digits[1:]}"
+    if digits and digits[0] in ("7", "1") and len(digits) == 9:
+        return f"254{digits}"
+    return digits
+
+
 @router.post(
     "",
     response_model=OrderResponse,
@@ -38,13 +55,22 @@ async def create_order(
     payload: OrderCreate,
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
-    current_user: dict[str, Any] = Depends(
-        require_permission("orders:create_in_store")
-    ),
+    current_user: dict[str, Any] | None = Depends(get_optional_current_user),
 ) -> OrderResponse:
-    order = await create_order_atomic(
-        db, payload, created_by=current_user["user_id"]
-    )
+    if payload.channel == "in_store":
+        if not current_user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required for in-store POS orders.",
+            )
+        if "orders:create_in_store" not in current_user.get("permissions", []):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Missing required permissions: orders:create_in_store",
+            )
+
+    created_by = current_user["user_id"] if current_user else None
+    order = await create_order_atomic(db, payload, created_by=created_by)
     background_tasks.add_task(
         notify_order_created,
         customer_email=order.customer_email or "",
@@ -53,6 +79,49 @@ async def create_order(
         total_amount=order.total_amount,
     )
     return order
+
+
+@router.get("/lookup", response_model=OrderResponse)
+async def lookup_guest_order(
+    order_number: str = Query(..., min_length=3, max_length=64),
+    contact: str = Query(..., min_length=3, max_length=255),
+    db: AsyncSession = Depends(get_db),
+) -> OrderResponse:
+    res = await db.execute(
+        text("""
+            SELECT order_id, customer_email, customer_phone
+            FROM orders
+            WHERE UPPER(order_number) = UPPER(:order_number)
+            LIMIT 1
+        """),
+        {"order_number": order_number.strip()},
+    )
+    row = res.mappings().first()
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No order found with that order number.",
+        )
+
+    cleaned_contact = contact.strip().lower()
+    order_email = (row["customer_email"] or "").strip().lower()
+    contact_digits = _normalize_phone_digits(contact)
+    order_digits = _normalize_phone_digits(row["customer_phone"])
+
+    email_matches = bool(order_email and cleaned_contact == order_email)
+    phone_matches = bool(
+        contact_digits and order_digits and contact_digits == order_digits
+    )
+
+    if not (email_matches or phone_matches):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The phone number or email does not match this order.",
+        )
+
+    detail = await get_order_detail(db, row["order_id"])
+    assert detail is not None
+    return detail
 
 
 @router.get("", response_model=list[OrderResponse])
@@ -96,7 +165,6 @@ async def list_my_orders(
             (:email IS NOT NULL AND LOWER(customer_email) = LOWER(:email))
             OR created_by = :user_id
         )
-          AND status IN ('paid', 'out_for_delivery', 'completed')
         ORDER BY placed_at DESC
         LIMIT :limit
     """

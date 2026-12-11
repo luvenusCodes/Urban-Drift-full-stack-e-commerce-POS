@@ -13,6 +13,7 @@ import { InventoryPage } from "./pages/admin/InventoryPage";
 import { PromotionsPage } from "./pages/admin/PromotionsPage";
 import { ExpensesPage } from "./pages/admin/ExpensesPage";
 import { DashboardPnLPage } from "./pages/admin/DashboardPnLPage";
+import { StaffAccountsPage } from "./pages/admin/StaffAccountsPage";
 
 export default function App() {
   return (
@@ -29,11 +30,9 @@ export default function App() {
             <Route path="/cart" element={<CartPage />} />
             <Route path="/login" element={<LoginPage />} />
 
-            {/* Authenticated Customer Routes */}
-            <Route element={<ProtectedRoute />}>
-              <Route path="/checkout" element={<CheckoutPage />} />
-              <Route path="/orders" element={<MyOrdersPage />} />
-            </Route>
+            {/* Guest & Authenticated Customer Checkout / Order Tracking */}
+            <Route path="/checkout" element={<CheckoutPage />} />
+            <Route path="/orders" element={<MyOrdersPage />} />
 
             {/* Staff & Admin Operations Routes */}
             <Route element={<ProtectedRoute requireStaff />}>
@@ -46,13 +45,14 @@ export default function App() {
               <Route path="/admin/promotions" element={<PromotionsPage />} />
               <Route path="/admin/expenses" element={<ExpensesPage />} />
 
-              {/* Financial Reporting RBAC Gate */}
+              {/* Financial Reporting & Owner-Only Routes */}
               <Route
                 element={
                   <ProtectedRoute requiredPermission="report:financial" />
                 }
               >
                 <Route path="/admin/pnl" element={<DashboardPnLPage />} />
+                <Route path="/admin/staff" element={<StaffAccountsPage />} />
               </Route>
             </Route>
 

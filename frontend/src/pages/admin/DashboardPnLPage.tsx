@@ -3,15 +3,24 @@ import {
     AlertCircle,
     ArrowDownRight,
     ArrowUpRight,
+    CheckCircle2,
     DollarSign,
+    Download,
+    Plus,
     Receipt,
     ShoppingBag,
     TrendingUp,
 } from "lucide-react";
-import { fetchMonthlyPnL } from "../../api/finance";
+import {
+    fetchAllMonthlyPnL,
+    fetchMonthlyPnL,
+    type MonthlyPnLRow,
+} from "../../api/finance";
 import { formatKES } from "../../api/catalogue";
+import { useAuth } from "../../context/AuthContext";
 import type { MonthlyPnLReport } from "../../types/api";
 import { AdminLayout } from "../../components/layout/AdminLayout";
+import { InStoreOrderModal } from "../../components/admin/InStoreOrderModal";
 
 const MONTHS = [
     { value: 1, label: "January" },
@@ -29,13 +38,22 @@ const MONTHS = [
 ];
 
 export function DashboardPnLPage() {
+    const { hasPermission } = useAuth();
+    const canCreatePos = hasPermission("orders:create_in_store");
+
     const now = new Date();
     const [year, setYear] = useState<number>(now.getFullYear());
     const [month, setMonth] = useState<number>(now.getMonth() + 1);
 
-    const [report, setReport] = useState<MonthlyPnLReport | null>(null);
+    const [report, setReport] = useState<
+        (MonthlyPnLReport & { order_count?: number }) | null
+    >(null);
+    const [historyRows, setHistoryRows] = useState<MonthlyPnLRow[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [posOpen, setPosOpen] = useState(false);
+    const [posFeedback, setPosFeedback] = useState<string | null>(null);
+    const [refreshKey, setRefreshKey] = useState(0);
 
     useEffect(() => {
         let active = true;
@@ -44,8 +62,14 @@ export function DashboardPnLPage() {
             setLoading(true);
             setError(null);
             try {
-                const data = await fetchMonthlyPnL(year, month);
-                if (active) setReport(data);
+                const [selected, allRows] = await Promise.all([
+                    fetchMonthlyPnL(year, month),
+                    fetchAllMonthlyPnL(),
+                ]);
+                if (active) {
+                    setReport(selected);
+                    setHistoryRows(allRows);
+                }
             } catch (err) {
                 if (active) {
                     setError(
@@ -61,7 +85,43 @@ export function DashboardPnLPage() {
         return () => {
             active = false;
         };
-    }, [year, month]);
+    }, [year, month, refreshKey]);
+
+    function handleExportCsv() {
+        if (historyRows.length === 0) return;
+        const headers = [
+            "Month",
+            "Orders",
+            "Gross Revenue (KES)",
+            "Refunds (KES)",
+            "Net Revenue (KES)",
+            "COGS (KES)",
+            "Gross Profit (KES)",
+            "Operating Expenses (KES)",
+            "Net Profit (KES)",
+        ];
+        const lines = historyRows.map((r) =>
+            [
+                r.month_start.slice(0, 7),
+                r.order_count,
+                r.gross_revenue,
+                r.total_refunds,
+                r.net_revenue,
+                r.net_cogs,
+                r.gross_profit,
+                r.operating_expenses,
+                r.net_profit,
+            ].join(",")
+        );
+        const csv = [headers.join(","), ...lines].join("\n");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `urban-drift-pnl-${year}-${String(month).padStart(2, "0")}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+    }
 
     const grossRevenue = Number(report?.gross_revenue ?? 0);
     const netRevenue = Number(report?.net_revenue ?? 0);
@@ -104,39 +164,69 @@ export function DashboardPnLPage() {
                 <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
                         <h1 className="text-2xl font-extrabold tracking-tight text-zinc-950">
-                            Sales & P&L Report
+                            Sales &amp; P&amp;L Report
                         </h1>
                         <p className="mt-0.5 text-xs text-zinc-500">
                             {todayLabel} • Real-time Store Financial Overview
                         </p>
                     </div>
 
-                    <div className="flex items-center gap-2 rounded-2xl border border-zinc-200/80 bg-white p-1.5 shadow-2xs">
-                        <select
-                            value={month}
-                            onChange={(e) => setMonth(Number(e.target.value))}
-                            className="rounded-xl bg-[#F4F5F9] px-3 py-1.5 text-xs font-semibold text-zinc-800 focus:outline-none"
-                        >
-                            {MONTHS.map((m) => (
-                                <option key={m.value} value={m.value}>
-                                    {m.label}
-                                </option>
-                            ))}
-                        </select>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                        {canCreatePos && (
+                            <button
+                                type="button"
+                                onClick={() => setPosOpen(true)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-950 px-4 py-2 text-xs font-bold text-white shadow-2xs hover:bg-zinc-800"
+                            >
+                                <Plus className="h-3.5 w-3.5" />
+                                New In-Store Sale (POS)
+                            </button>
+                        )}
 
-                        <select
-                            value={year}
-                            onChange={(e) => setYear(Number(e.target.value))}
-                            className="rounded-xl bg-[#F4F5F9] px-3 py-1.5 text-xs font-semibold text-zinc-800 focus:outline-none"
+                        <button
+                            type="button"
+                            disabled={historyRows.length === 0}
+                            onClick={handleExportCsv}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 shadow-2xs hover:bg-zinc-50 disabled:opacity-40"
                         >
-                            {yearOptions.map((y) => (
-                                <option key={y} value={y}>
-                                    {y}
-                                </option>
-                            ))}
-                        </select>
+                            <Download className="h-3.5 w-3.5 text-[#3B5BFD]" />
+                            Export CSV
+                        </button>
+
+                        <div className="flex items-center gap-2 rounded-2xl border border-zinc-200/80 bg-white p-1.5 shadow-2xs">
+                            <select
+                                value={month}
+                                onChange={(e) => setMonth(Number(e.target.value))}
+                                className="rounded-xl bg-[#F4F5F9] px-3 py-1.5 text-xs font-semibold text-zinc-800 focus:outline-none"
+                            >
+                                {MONTHS.map((m) => (
+                                    <option key={m.value} value={m.value}>
+                                        {m.label}
+                                    </option>
+                                ))}
+                            </select>
+
+                            <select
+                                value={year}
+                                onChange={(e) => setYear(Number(e.target.value))}
+                                className="rounded-xl bg-[#F4F5F9] px-3 py-1.5 text-xs font-semibold text-zinc-800 focus:outline-none"
+                            >
+                                {yearOptions.map((y) => (
+                                    <option key={y} value={y}>
+                                        {y}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
                     </div>
                 </div>
+
+                {posFeedback && (
+                    <div className="mt-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-800">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                        <span>{posFeedback}</span>
+                    </div>
+                )}
 
                 {error && (
                     <div className="mt-4 flex items-center gap-2 rounded-2xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-700">
@@ -156,9 +246,8 @@ export function DashboardPnLPage() {
                     </div>
                 ) : (
                     <>
-                        {/* Top 4 ERP KPI Cards (Royal Cobalt Hero Card + 3 Crisp White Cards) */}
+                        {/* Top 4 ERP KPI Cards */}
                         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                            {/* Hero Card 1: Net Revenue */}
                             <div className="rounded-2xl bg-[#3B5BFD] p-5 text-white shadow-sm">
                                 <div className="flex items-center justify-between">
                                     <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/15">
@@ -166,7 +255,7 @@ export function DashboardPnLPage() {
                                     </div>
                                     <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-400/25 px-2.5 py-0.5 text-[11px] font-bold text-emerald-100">
                                         <ArrowUpRight className="h-3 w-3" />
-                                        Net Sales
+                                        {report.order_count ?? 0} Orders
                                     </span>
                                 </div>
                                 <p className="mt-4 text-xs font-medium text-blue-100">
@@ -180,7 +269,6 @@ export function DashboardPnLPage() {
                                 </p>
                             </div>
 
-                            {/* Card 2: Gross Profit */}
                             <div className="rounded-2xl border border-zinc-200/70 bg-white p-5 shadow-2xs">
                                 <div className="flex items-center justify-between">
                                     <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-[#3B5BFD]">
@@ -201,7 +289,6 @@ export function DashboardPnLPage() {
                                 </p>
                             </div>
 
-                            {/* Card 3: Operating Expenses */}
                             <div className="rounded-2xl border border-zinc-200/70 bg-white p-5 shadow-2xs">
                                 <div className="flex items-center justify-between">
                                     <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
@@ -223,7 +310,6 @@ export function DashboardPnLPage() {
                                 </p>
                             </div>
 
-                            {/* Card 4: Net Profit */}
                             <div className="rounded-2xl border border-zinc-200/70 bg-white p-5 shadow-2xs">
                                 <div className="flex items-center justify-between">
                                     <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
@@ -253,9 +339,8 @@ export function DashboardPnLPage() {
                             </div>
                         </div>
 
-                        {/* Visual Analytics Row: Bar Comparison + Margin Breakdown */}
+                        {/* Visual Analytics Row */}
                         <div className="mt-6 grid gap-6 lg:grid-cols-12">
-                            {/* Left: Financial Pillars Bar Visual */}
                             <div className="rounded-2xl border border-zinc-200/70 bg-white p-6 shadow-2xs lg:col-span-7">
                                 <div className="flex items-center justify-between">
                                     <div>
@@ -279,7 +364,7 @@ export function DashboardPnLPage() {
                                     </div>
                                 </div>
 
-                                <div className="mt-8 grid grid-cols-5 items-end gap-4 h-44 px-2">
+                                <div className="mt-8 grid h-44 grid-cols-5 items-end gap-4 px-2">
                                     {[
                                         {
                                             label: "Gross Sales",
@@ -336,10 +421,9 @@ export function DashboardPnLPage() {
                                 </div>
                             </div>
 
-                            {/* Right: Cost & Margin Distribution */}
                             <div className="rounded-2xl border border-zinc-200/70 bg-white p-6 shadow-2xs lg:col-span-5">
                                 <h2 className="text-base font-bold text-zinc-950">
-                                    Margin & Deductions
+                                    Margin &amp; Deductions
                                 </h2>
                                 <p className="text-xs text-zinc-400">
                                     Share of gross revenue retained as net profit
@@ -376,7 +460,7 @@ export function DashboardPnLPage() {
                                         </div>
                                     </div>
 
-                                    <div className="pt-2 space-y-2 border-t border-zinc-100 text-xs">
+                                    <div className="space-y-2 border-t border-zinc-100 pt-2 text-xs">
                                         <div className="flex items-center justify-between">
                                             <span className="text-zinc-500">Promo Discounts</span>
                                             <span className="font-bold text-zinc-900">
@@ -423,7 +507,7 @@ export function DashboardPnLPage() {
                                     <span>−{formatKES(report.total_refunds)}</span>
                                 </div>
 
-                                <div className="flex justify-between bg-[#F4F5F9]/70 px-3 py-3.5 font-bold text-zinc-950 rounded-lg">
+                                <div className="flex justify-between rounded-lg bg-[#F4F5F9]/70 px-3 py-3.5 font-bold text-zinc-950">
                                     <span>Net Revenue</span>
                                     <span>{formatKES(report.net_revenue)}</span>
                                 </div>
@@ -433,7 +517,7 @@ export function DashboardPnLPage() {
                                     <span>−{formatKES(report.total_cogs)}</span>
                                 </div>
 
-                                <div className="flex justify-between bg-blue-50/70 px-3 py-3.5 font-bold text-[#3B5BFD] rounded-lg">
+                                <div className="flex justify-between rounded-lg bg-blue-50/70 px-3 py-3.5 font-bold text-[#3B5BFD]">
                                     <span>Gross Profit</span>
                                     <span>{formatKES(report.gross_profit)}</span>
                                 </div>
@@ -455,8 +539,95 @@ export function DashboardPnLPage() {
                                 </div>
                             </div>
                         </div>
+
+                        {/* Historical Monthly P&L Ledger Table */}
+                        <div className="mt-6 overflow-hidden rounded-2xl border border-zinc-200/70 bg-white shadow-2xs">
+                            <div className="border-b border-zinc-100 px-6 py-4">
+                                <h2 className="text-sm font-bold text-zinc-950">
+                                    All Recorded Months (Click a row to inspect)
+                                </h2>
+                            </div>
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs">
+                                    <thead className="border-b border-zinc-100 bg-zinc-50/70 text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                                        <tr>
+                                            <th className="px-5 py-3">Month</th>
+                                            <th className="px-5 py-3">Orders</th>
+                                            <th className="px-5 py-3">Net Revenue</th>
+                                            <th className="px-5 py-3">COGS</th>
+                                            <th className="px-5 py-3">Expenses</th>
+                                            <th className="px-5 py-3 text-right">Net Profit</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-zinc-100">
+                                        {historyRows.length === 0 ? (
+                                            <tr>
+                                                <td
+                                                    colSpan={6}
+                                                    className="px-5 py-6 text-center text-zinc-400"
+                                                >
+                                                    No monthly financial history yet.
+                                                </td>
+                                            </tr>
+                                        ) : (
+                                            historyRows.map((row) => {
+                                                const [rYear, rMonth] = row.month_start
+                                                    .slice(0, 7)
+                                                    .split("-")
+                                                    .map(Number);
+                                                return (
+                                                    <tr
+                                                        key={row.month_start}
+                                                        onClick={() => {
+                                                            if (rYear && rMonth) {
+                                                                setYear(rYear);
+                                                                setMonth(rMonth);
+                                                            }
+                                                        }}
+                                                        className="cursor-pointer hover:bg-[#F4F5F9]"
+                                                    >
+                                                        <td className="px-5 py-3 font-bold text-zinc-900">
+                                                            {row.month_start.slice(0, 7)}
+                                                        </td>
+                                                        <td className="px-5 py-3 text-zinc-600">
+                                                            {row.order_count}
+                                                        </td>
+                                                        <td className="px-5 py-3 font-semibold text-zinc-900">
+                                                            {formatKES(row.net_revenue)}
+                                                        </td>
+                                                        <td className="px-5 py-3 text-zinc-600">
+                                                            {formatKES(row.net_cogs)}
+                                                        </td>
+                                                        <td className="px-5 py-3 text-zinc-600">
+                                                            {formatKES(row.operating_expenses)}
+                                                        </td>
+                                                        <td
+                                                            className={`px-5 py-3 text-right font-extrabold ${row.net_profit >= 0
+                                                                    ? "text-emerald-600"
+                                                                    : "text-rose-600"
+                                                                }`}
+                                                        >
+                                                            {formatKES(row.net_profit)}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
                     </>
                 )}
+
+                <InStoreOrderModal
+                    open={posOpen}
+                    onClose={() => setPosOpen(false)}
+                    onOrderCreated={(orderNumber) => {
+                        setPosFeedback(`In-store order ${orderNumber} recorded!`);
+                        setRefreshKey((k) => k + 1);
+                    }}
+                />
             </div>
         </AdminLayout>
     );

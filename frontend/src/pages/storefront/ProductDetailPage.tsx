@@ -12,6 +12,7 @@ export function ProductDetailPage() {
 
     const [product, setProduct] = useState<Product | null>(null);
     const [selectedVariantId, setSelectedVariantId] = useState<string>("");
+    const [activeImageIndex, setActiveImageIndex] = useState<number>(0);
     const [quantity, setQuantity] = useState<number>(1);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -24,6 +25,7 @@ export function ProductDetailPage() {
             if (!productId) return;
             setLoading(true);
             setError(null);
+            setActiveImageIndex(0);
             try {
                 const data = await fetchProductById(productId);
                 if (!active) return;
@@ -47,6 +49,19 @@ export function ProductDetailPage() {
             active = false;
         };
     }, [productId]);
+
+    const galleryImages = useMemo(() => {
+        if (!product) return [];
+        if (Array.isArray(product.image_urls) && product.image_urls.length > 0) {
+            return product.image_urls.flat().map(String).slice(0, 3);
+        }
+        if (Array.isArray(product.image_url)) {
+            return product.image_url.map(String).slice(0, 3);
+        }
+        return typeof product.image_url === "string" && product.image_url
+            ? [product.image_url]
+            : [];
+    }, [product]);
 
     const selectedVariant: ProductVariant | undefined = useMemo(
         () => product?.variants.find((v) => v.variant_id === selectedVariantId),
@@ -82,7 +97,7 @@ export function ProductDetailPage() {
                 size: selectedVariant.variant_name,
                 color: null,
                 unit_price: Number(selectedVariant.effective_price),
-                image_url: product.image_url,
+                image_url: galleryImages[0] ?? null,
                 max_stock: selectedVariant.available_stock,
             },
             Math.min(quantity, remainingAddable)
@@ -113,24 +128,48 @@ export function ProductDetailPage() {
                     </div>
                 ) : (
                     <div className="mt-6 grid gap-10 md:grid-cols-2">
-                        <div className="overflow-hidden rounded-2xl bg-[#F6F5F2]">
-                            {product.image_url ? (
-                                <img
-                                    src={product.image_url}
-                                    alt={product.name}
-                                    className="aspect-3/4 w-full object-cover"
-                                />
-                            ) : (
-                                <div className="flex aspect-3/4 flex-col items-center justify-center p-8 text-center">
-                                    <span
-                                        style={{ fontFamily: "'Cinzel', Georgia, serif" }}
-                                        className="text-xl font-bold tracking-[0.2em] text-zinc-400"
-                                    >
-                                        URBAN DRIFT
-                                    </span>
-                                    <span className="mt-1 text-xs uppercase tracking-widest text-zinc-400">
-                                        {product.category_name}
-                                    </span>
+                        <div className="space-y-3">
+                            <div className="overflow-hidden rounded-2xl bg-[#F6F5F2]">
+                                {galleryImages[activeImageIndex] ? (
+                                    <img
+                                        src={galleryImages[activeImageIndex]}
+                                        alt={product.name}
+                                        className="aspect-3/4 w-full object-cover"
+                                    />
+                                ) : (
+                                    <div className="flex aspect-3/4 flex-col items-center justify-center p-8 text-center">
+                                        <span
+                                            style={{ fontFamily: "'Cinzel', Georgia, serif" }}
+                                            className="text-xl font-bold tracking-[0.2em] text-zinc-400"
+                                        >
+                                            URBAN DRIFT
+                                        </span>
+                                        <span className="mt-1 text-xs uppercase tracking-widest text-zinc-400">
+                                            {product.category_name}
+                                        </span>
+                                    </div>
+                                )}
+                            </div>
+
+                            {galleryImages.length > 1 && (
+                                <div className="grid grid-cols-3 gap-3">
+                                    {galleryImages.map((imgSrc, idx) => (
+                                        <button
+                                            key={idx}
+                                            type="button"
+                                            onClick={() => setActiveImageIndex(idx)}
+                                            className={`overflow-hidden rounded-xl border-2 transition ${activeImageIndex === idx
+                                                ? "border-zinc-950"
+                                                : "border-transparent opacity-70 hover:opacity-100"
+                                                }`}
+                                        >
+                                            <img
+                                                src={imgSrc}
+                                                alt={`${product.name} view ${idx + 1}`}
+                                                className="aspect-square w-full object-cover"
+                                            />
+                                        </button>
+                                    ))}
                                 </div>
                             )}
                         </div>

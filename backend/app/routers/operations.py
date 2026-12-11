@@ -1,11 +1,12 @@
 from typing import Any
 from uuid import UUID
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
-from app.dependencies.auth import require_permission
+from app.dependencies.auth import get_optional_current_user, require_permission
 from app.schemas.operations import (
     ExpenseCategoryCreate,
     ExpenseCategoryResponse,
@@ -51,6 +52,96 @@ async def review_return(
 ) -> ReturnRequestResponse:
     return await review_return_request(db, return_id, payload, reviewed_by=current_user["user_id"])
 
+class CustomerOrderReturnItem(BaseModel):
+    order_item_id: UUID
+    quantity_returned: int = Field(gt=0)
+    item_condition: str = Field(default="like_new")
+
+class CustomerOrderReturnCreate(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+    contact: str | None = None
+    items: list[CustomerOrderReturnItem] = Field(min_length=1)
+
+@router.post(
+        "/orders/{order_id}/returns",
+        response_model=ReturnRequestResponse,
+        status_code=status.HTTP_201_CREATED,
+)
+async def submit_customer_order_return(
+    order_id: UUID,
+    payload: CustomerOrderReturnCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict[str, Any] | None = Depends(get_optional_current_user),
+) -> ReturnRequestResponse:
+    order_res = await db.execute(
+        text(""" 
+            SELECT order_id, status, customer_email, customer_phone, created_by
+            FROM orders
+            WHERE order_id = :order_id
+        """),
+        {"order_id": order_id},
+    )
+    order_row = order_res.mappings().first()
+    if not order_row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Returns can only be requested for paid or completed orders.",
+        )
+
+    authorized = False
+    if current_user:
+        user_email = (current_user.get("email") or "").strip().lower()
+        order_email = (order_row["customer_email"] or "").strip().lower()
+        if (
+            (user_email and order_email and user_email == order_email)
+            or order_row["created_by"] == current_user["user_id"]
+            or "returns:manage" in current_user.get("permissions", [])
+        ): 
+            authorized = True
+
+    if not authorized and payload.contact:
+        cleaned = payload.contact.strip().lower()
+        order_email = (order_row["customer_email"] or "").strip().lower()
+        contact_digits = "".join(ch for ch in payload.contact if ch.isdigit())[-9:]
+        order_digits = "".join(ch for ch in (order_row["customer_phone"] or "") if ch.isdigit())[-9:]
+        if (order_email and cleaned == order_email) or (
+            contact_digits and order_digits and contact_digits == order_digits
+        ):
+            authorized = True
+
+    if not authorized:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to submit a return for this order.",
+        )
+
+    requested_by = (
+        current_user["user_id"]
+        if current_user
+        else order_row["created_by"]
+    )
+    if not requested_by:
+        fallback_admin = await db.execute(
+            text("SELECT user_id FROM users ORDER BY created_at ASC LIMIT 1")
+        )
+        requested_by = fallback_admin.scalar_one()
+
+    return_payload = ReturnRequestCreate(
+        order_id=order_id,
+        reason=payload.reason.strip(),
+        items=[
+            {
+                "order_item_id": item.order_item_id,
+                "quantity_returned": item.quantity_returned,
+                "item_condition": item.item_condition,
+            }
+            for item in payload.items
+        ],
+    )
+    return await create_return_request_atomic(
+        db, return_payload, requested_by=requested_by
+    )
+
 # -- Refunds --
 @router.post(
     "/refunds",
@@ -68,7 +159,7 @@ async def issue_refund(
 @router.get("/expenses/categories", response_model=list[ExpenseCategoryResponse])
 async def list_expense_categories(
     db: AsyncSession = Depends(get_db),
-    _: dict[str, Any] = Depends(require_permission("expense:read")),
+    _: dict[str, Any] = Depends(require_permission("expenses:read")),
 ) -> list[ExpenseCategoryResponse]:
     res = await db.execute(
         text(""" 
@@ -109,6 +200,7 @@ async def create_expense_category(
 
     return ExpenseCategoryResponse(**dict(res.mappings().one()))
 
+@router.get("/expenses", response_model=list[ExpenseResponse])
 @router.get("/expense", response_model=list[ExpenseResponse])
 async def list_expenses(
     include_voided: bool = False,

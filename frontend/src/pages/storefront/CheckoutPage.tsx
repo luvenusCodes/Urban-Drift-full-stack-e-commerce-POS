@@ -10,6 +10,7 @@ import {
     Store,
     Tag,
     Truck,
+    UserCheck,
 } from "lucide-react";
 import { useCart } from "../../context/CartContext";
 import { useAuth } from "../../context/AuthContext";
@@ -40,6 +41,7 @@ export function CheckoutPage() {
         useState<DeliveryMethod>("delivery");
     const [customerName, setCustomerName] = useState(user?.full_name ?? "");
     const [customerEmail, setCustomerEmail] = useState(user?.email ?? "");
+    const [contactPhone, setContactPhone] = useState("");
     const [mpesaPhone, setMpesaPhone] = useState("");
     const [deliveryTownOrCounty, setDeliveryTownOrCounty] = useState("");
     const [deliveryNotes, setDeliveryNotes] = useState("");
@@ -101,7 +103,7 @@ export function CheckoutPage() {
             return;
         }
 
-        let formattedPhone = "N/A";
+        let formattedPhone = "";
         if (paymentProvider === "mpesa") {
             if (!isValidKenyanPhone(mpesaPhone)) {
                 setError(
@@ -110,6 +112,14 @@ export function CheckoutPage() {
                 return;
             }
             formattedPhone = normalizeKenyanPhone(mpesaPhone);
+        } else {
+            if (!isValidKenyanPhone(contactPhone)) {
+                setError(
+                    "Enter a valid Kenyan phone number (e.g., 0712345678) so we can coordinate delivery and order lookup."
+                );
+                return;
+            }
+            formattedPhone = normalizeKenyanPhone(contactPhone);
         }
 
         setSubmitting(true);
@@ -120,7 +130,8 @@ export function CheckoutPage() {
                 customer_name: customerName.trim(),
                 customer_email: customerEmail.trim() || undefined,
                 customer_phone: formattedPhone,
-                handoff_method: deliveryMethod,
+                handoff_method:
+                    deliveryMethod === "delivery" ? "local_rider" : "shop_pickup",
                 delivery_town_or_county:
                     deliveryMethod === "delivery"
                         ? deliveryTownOrCounty.trim()
@@ -154,14 +165,28 @@ export function CheckoutPage() {
                 await initiateMpesaStkPush({
                     order_id: order.order_id,
                     phone_number: formattedPhone,
-                    amount: Number(order.total_amount ?? finalTotal),
+                    amount: payableAmount,
                 });
+            }
+
+            const guestContact = formattedPhone || customerEmail.trim();
+            if (!user && guestContact) {
+                sessionStorage.setItem(
+                    "urban_drift_guest_order",
+                    JSON.stringify({
+                        order_number: order.order_number,
+                        contact: guestContact,
+                    })
+                );
             }
 
             clearCart();
             navigate("/orders", {
                 replace: true,
-                state: { justOrderedNumber: order.order_number },
+                state: {
+                    justOrderedNumber: order.order_number,
+                    justOrderedContact: guestContact,
+                },
             });
         } catch (err) {
             setError(
@@ -202,21 +227,37 @@ export function CheckoutPage() {
             <StorefrontNavbar />
 
             <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
-                <div className="mb-6">
-                    <Link
-                        to="/cart"
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-500 hover:text-zinc-950"
-                    >
-                        <ArrowLeft className="h-3.5 w-3.5" />
-                        Back to Shopping Bag
-                    </Link>
-                    <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-zinc-950">
-                        Checkout
-                    </h1>
-                    <p className="text-xs text-zinc-500">
-                        Confirm delivery details, review your order summary, and select a
-                        payment method.
-                    </p>
+                <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+                    <div>
+                        <Link
+                            to="/cart"
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-500 hover:text-zinc-950"
+                        >
+                            <ArrowLeft className="h-3.5 w-3.5" />
+                            Back to Shopping Bag
+                        </Link>
+                        <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-zinc-950">
+                            {user ? "Checkout" : "Guest Checkout"}
+                        </h1>
+                        <p className="text-xs text-zinc-500">
+                            Confirm delivery details, review your order summary, and select a
+                            payment method.
+                        </p>
+                    </div>
+
+                    {!user && (
+                        <div className="flex items-center gap-2 rounded-xl border border-zinc-200 bg-[#F6F5F2] px-3.5 py-2 text-xs text-zinc-700">
+                            <UserCheck className="h-4 w-4 text-zinc-900" />
+                            <span>Checking out as Guest.</span>
+                            <Link
+                                to="/login"
+                                state={{ from: "/checkout" }}
+                                className="font-bold text-zinc-950 underline"
+                            >
+                                Sign in
+                            </Link>
+                        </div>
+                    )}
                 </div>
 
                 {error && (
@@ -242,8 +283,8 @@ export function CheckoutPage() {
                                     type="button"
                                     onClick={() => setDeliveryMethod("delivery")}
                                     className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-xs font-bold transition ${deliveryMethod === "delivery"
-                                        ? "border-zinc-950 bg-zinc-950 text-white"
-                                        : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
+                                            ? "border-zinc-950 bg-zinc-950 text-white"
+                                            : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
                                         }`}
                                 >
                                     <Truck className="h-4 w-4" />
@@ -253,8 +294,8 @@ export function CheckoutPage() {
                                     type="button"
                                     onClick={() => setDeliveryMethod("shop_pickup")}
                                     className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-xs font-bold transition ${deliveryMethod === "shop_pickup"
-                                        ? "border-zinc-950 bg-zinc-950 text-white"
-                                        : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
+                                            ? "border-zinc-950 bg-zinc-950 text-white"
+                                            : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
                                         }`}
                                 >
                                     <Store className="h-4 w-4" />
@@ -266,7 +307,7 @@ export function CheckoutPage() {
                                 <div className="grid gap-4 sm:grid-cols-2">
                                     <div>
                                         <label className="block text-xs font-semibold text-zinc-700">
-                                            Full Name
+                                            Full Name *
                                         </label>
                                         <input
                                             type="text"
@@ -291,10 +332,26 @@ export function CheckoutPage() {
                                     </div>
                                 </div>
 
+                                {paymentProvider !== "mpesa" && (
+                                    <div>
+                                        <label className="block text-xs font-semibold text-zinc-700">
+                                            Contact Phone Number *
+                                        </label>
+                                        <input
+                                            type="tel"
+                                            required
+                                            value={contactPhone}
+                                            onChange={(e) => setContactPhone(e.target.value)}
+                                            placeholder="0712345678"
+                                            className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                                        />
+                                    </div>
+                                )}
+
                                 {deliveryMethod === "delivery" && (
                                     <div>
                                         <label className="block text-xs font-semibold text-zinc-700">
-                                            Delivery Town / County / Street
+                                            Delivery Town / County / Street *
                                         </label>
                                         <textarea
                                             rows={2}
@@ -432,12 +489,12 @@ export function CheckoutPage() {
                             </div>
 
                             <div className="mt-4 space-y-2.5">
-                                {/* M-Pesa Express Option (with inline M-Pesa Phone Number input) */}
+                                {/* M-Pesa Express Option */}
                                 <div
                                     onClick={() => setPaymentProvider("mpesa")}
                                     className={`cursor-pointer rounded-xl border p-3.5 transition ${paymentProvider === "mpesa"
-                                        ? "border-zinc-950 bg-[#F6F5F2]"
-                                        : "border-zinc-200 hover:border-zinc-400"
+                                            ? "border-zinc-950 bg-[#F6F5F2]"
+                                            : "border-zinc-200 hover:border-zinc-400"
                                         }`}
                                 >
                                     <div className="flex items-center justify-between">
@@ -488,8 +545,8 @@ export function CheckoutPage() {
 
                                 <label
                                     className={`flex cursor-pointer items-center justify-between rounded-xl border p-3.5 transition ${paymentProvider === "airtel_money"
-                                        ? "border-zinc-950 bg-[#F6F5F2]"
-                                        : "border-zinc-200 hover:border-zinc-400"
+                                            ? "border-zinc-950 bg-[#F6F5F2]"
+                                            : "border-zinc-200 hover:border-zinc-400"
                                         }`}
                                 >
                                     <div className="flex items-center gap-3">
@@ -519,8 +576,8 @@ export function CheckoutPage() {
 
                                 <label
                                     className={`flex cursor-pointer items-center justify-between rounded-xl border p-3.5 transition ${paymentProvider === "card"
-                                        ? "border-zinc-950 bg-[#F6F5F2]"
-                                        : "border-zinc-200 hover:border-zinc-400"
+                                            ? "border-zinc-950 bg-[#F6F5F2]"
+                                            : "border-zinc-200 hover:border-zinc-400"
                                         }`}
                                 >
                                     <div className="flex items-center gap-3">

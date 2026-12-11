@@ -1,14 +1,17 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import {
     AlertCircle,
     CheckCircle2,
     FolderPlus,
+    ImagePlus,
     Layers,
     PackagePlus,
+    Pencil,
     Plus,
     RefreshCw,
     Sliders,
     Trash2,
+    X,
 } from "lucide-react";
 import {
     adjustInventoryStock,
@@ -21,6 +24,8 @@ import {
     fetchAdminProducts,
     fetchInventoryBatches,
     receiveStockBatch,
+    updateBatchBuyingPrice,
+    updateProduct,
     type InventoryBatch,
 } from "../../api/admin";
 import {
@@ -65,6 +70,63 @@ function generateAutoBatchCode(): string {
     return `BCH-${dateStamp}-${rand}`;
 }
 
+function normalizeProductImages(prod: Product): string[] {
+    const rawUrls = (prod as { image_urls?: unknown }).image_urls;
+    if (Array.isArray(rawUrls) && rawUrls.length > 0) {
+        return rawUrls
+            .flat(2)
+            .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+            .slice(0, 3);
+    }
+    const rawSingle = (prod as { image_url?: unknown }).image_url;
+    if (Array.isArray(rawSingle)) {
+        return rawSingle
+            .flat(2)
+            .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+            .slice(0, 3);
+    }
+    if (typeof rawSingle === "string" && rawSingle.trim().length > 0) {
+        return [rawSingle];
+    }
+    return [];
+}
+
+async function compressImageToDataUrl(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("Failed to read image file."));
+        reader.onload = () => {
+            const img = new Image();
+            img.onerror = () => reject(new Error("Invalid image file."));
+            img.onload = () => {
+                const maxDim = 900;
+                let { width, height } = img;
+                if (width > maxDim || height > maxDim) {
+                    if (width > height) {
+                        height = Math.round((height * maxDim) / width);
+                        width = maxDim;
+                    } else {
+                        width = Math.round((width * maxDim) / height);
+                        height = maxDim;
+                    }
+                }
+                const canvas = document.createElement("canvas");
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext("2d");
+                if (!ctx) {
+                    resolve(String(reader.result));
+                    return;
+                }
+                ctx.drawImage(img, 0, 0, width, height);
+                resolve(canvas.toDataURL("image/jpeg", 0.82));
+            };
+            img.src = String(reader.result);
+        };
+        reader.readAsDataURL(file);
+    });
+}
+
 type DeleteTarget =
     | { kind: "category"; id: string; name: string }
     | { kind: "product"; id: string; name: string }
@@ -90,6 +152,22 @@ export function InventoryPage() {
         null
     );
 
+    // Clickable Product Inspector & Price/Image Editor Modal
+    const [inspectedProduct, setInspectedProduct] = useState<Product | null>(
+        null
+    );
+    const [editName, setEditName] = useState("");
+    const [editDescription, setEditDescription] = useState("");
+    const [editSellingPrice, setEditSellingPrice] = useState("");
+    const [editFeatured, setEditFeatured] = useState(false);
+    const [editImages, setEditImages] = useState<string[]>([]);
+    const [editImageUrlInput, setEditImageUrlInput] = useState("");
+    const [batchCostEdits, setBatchCostEdits] = useState<Record<string, string>>(
+        {}
+    );
+    const [savingProductEdits, setSavingProductEdits] = useState(false);
+    const [modalWarning, setModalWarning] = useState<string | null>(null);
+
     // Category Form
     const [catName, setCatName] = useState("");
     const [catDescription, setCatDescription] = useState("");
@@ -101,6 +179,8 @@ export function InventoryPage() {
     const [prodDescription, setProdDescription] = useState("");
     const [prodBasePrice, setProdBasePrice] = useState("");
     const [prodFeatured, setProdFeatured] = useState(true);
+    const [prodImages, setProdImages] = useState<string[]>([]);
+    const [prodImageUrlInput, setProdImageUrlInput] = useState("");
     const [savingProduct, setSavingProduct] = useState(false);
 
     // Variant Form
@@ -119,9 +199,12 @@ export function InventoryPage() {
     const [batchSupplier, setBatchSupplier] = useState("");
     const [savingBatch, setSavingBatch] = useState(false);
 
-    // Adjustment Form
+    // Atomic Adjustment Form
+    const [movementType, setMovementType] = useState<
+        "adjustment" | "damage_loss"
+    >("adjustment");
     const [delta, setDelta] = useState<string>("0");
-    const [reason, setReason] = useState<string>("");
+    const [notes, setNotes] = useState<string>("");
     const [submittingAdj, setSubmittingAdj] = useState(false);
 
     async function loadAll() {
@@ -163,7 +246,6 @@ export function InventoryPage() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // Keep SKU auto-generated whenever parent product or variant label changes unless manually overridden
     useEffect(() => {
         if (skuManuallyEdited) return;
         const parentProduct = products.find((p) => p.product_id === varProductId);
@@ -180,8 +262,119 @@ export function InventoryPage() {
         p.variants.map((v) => ({
             ...v,
             productName: p.name,
+            basePrice: Number(p.base_price),
         }))
     );
+
+    function openProductInspector(prod: Product) {
+        setInspectedProduct(prod);
+        setEditName(prod.name);
+        setEditDescription(prod.description ?? "");
+        setEditSellingPrice(String(prod.base_price));
+        setEditFeatured(Boolean(prod.is_featured));
+        setEditImages(normalizeProductImages(prod));
+        setEditImageUrlInput("");
+        setModalWarning(null);
+
+        const variantIds = new Set(prod.variants.map((v) => v.variant_id));
+        const productBatches = batches.filter((b) => variantIds.has(b.variant_id));
+        const costMap: Record<string, string> = {};
+        for (const b of productBatches) {
+            costMap[b.batch_id] = String(b.unit_cost);
+        }
+        setBatchCostEdits(costMap);
+    }
+
+    async function handleFileSelection(
+        e: ChangeEvent<HTMLInputElement>,
+        currentList: string[],
+        setter: (next: string[]) => void,
+        onError: (msg: string) => void
+    ) {
+        const files = Array.from(e.target.files ?? []);
+        e.target.value = "";
+        if (files.length === 0) return;
+
+        const slotsLeft = 3 - currentList.length;
+        if (slotsLeft <= 0) {
+            onError("Maximum of 3 pictures allowed per item.");
+            return;
+        }
+
+        try {
+            const compressed = await Promise.all(
+                files.slice(0, slotsLeft).map((f) => compressImageToDataUrl(f))
+            );
+            setter([...currentList, ...compressed].slice(0, 3));
+        } catch (err) {
+            onError(
+                err instanceof Error ? err.message : "Failed to process selected images."
+            );
+        }
+    }
+
+    async function handleSaveInspectedProduct(e: FormEvent) {
+        e.preventDefault();
+        if (!inspectedProduct) return;
+
+        const nextSelling = Number(editSellingPrice);
+        if (!Number.isFinite(nextSelling) || nextSelling <= 0) {
+            setModalWarning("Selling price must be greater than KES 0.");
+            return;
+        }
+
+        const variantIds = new Set(
+            inspectedProduct.variants.map((v) => v.variant_id)
+        );
+        const productBatches = batches.filter((b) => variantIds.has(b.variant_id));
+
+        for (const b of productBatches) {
+            const editedCost = Number(batchCostEdits[b.batch_id] ?? b.unit_cost);
+            if (!Number.isFinite(editedCost) || editedCost <= 0) {
+                setModalWarning(
+                    `Buying price for batch ${b.batch_code || b.batch_id.slice(0, 8)} must be greater than KES 0.`
+                );
+                return;
+            }
+            if (nextSelling < editedCost) {
+                setModalWarning(
+                    `Alert: Selling price (${formatKES(nextSelling)}) cannot be less than buying price (${formatKES(editedCost)}). Increase the selling price or lower the batch unit cost.`
+                );
+                return;
+            }
+        }
+
+        setSavingProductEdits(true);
+        setModalWarning(null);
+        setError(null);
+        setFeedback(null);
+        try {
+            for (const b of productBatches) {
+                const editedCost = Number(batchCostEdits[b.batch_id] ?? b.unit_cost);
+                if (editedCost !== Number(b.unit_cost)) {
+                    await updateBatchBuyingPrice(b.batch_id, editedCost);
+                }
+            }
+
+            await updateProduct(inspectedProduct.product_id, {
+                name: editName.trim(),
+                description: editDescription.trim(),
+                base_price: nextSelling,
+                is_featured: editFeatured,
+                image_urls: editImages.slice(0, 3),
+            });
+
+            setFeedback(`Updated "${editName.trim()}" prices and gallery.`);
+            setInspectedProduct(null);
+            await loadAll();
+        } catch (err) {
+            setModalWarning(
+                err instanceof Error ? err.message : "Failed to update product."
+            );
+        } finally {
+            setSavingProductEdits(false);
+        }
+    }
 
     function openVariantModal() {
         setSkuManuallyEdited(false);
@@ -209,6 +402,9 @@ export function InventoryPage() {
             } else if (deleteTarget.kind === "product") {
                 await deleteProduct(deleteTarget.id);
                 setFeedback(`Product "${deleteTarget.name}" deleted.`);
+                if (inspectedProduct?.product_id === deleteTarget.id) {
+                    setInspectedProduct(null);
+                }
             } else {
                 await deleteProductVariant(deleteTarget.id);
                 setFeedback(`Variant "${deleteTarget.name}" deleted.`);
@@ -272,11 +468,14 @@ export function InventoryPage() {
                 base_price: Number(prodBasePrice),
                 status: "active",
                 is_featured: prodFeatured,
+                image_urls: prodImages.slice(0, 3),
             });
             setFeedback(`Product "${created.name}" published to storefront.`);
             setProdName("");
             setProdDescription("");
             setProdBasePrice("");
+            setProdImages([]);
+            setProdImageUrlInput("");
             setProductModalOpen(false);
             await loadAll();
             setVarProductId(created.product_id);
@@ -296,6 +495,16 @@ export function InventoryPage() {
             return;
         }
         const parentProduct = products.find((p) => p.product_id === varProductId);
+        const latestCost = (parentProduct as { latest_unit_cost?: number | string | null } | undefined)
+            ?.latest_unit_cost;
+        const minSelling = latestCost != null ? Number(latestCost) : 0;
+        if (varPriceOverride && Number(varPriceOverride) < minSelling) {
+            setError(
+                `Variant selling price (${formatKES(varPriceOverride)}) cannot be less than the buying price (${formatKES(minSelling)}).`
+            );
+            return;
+        }
+
         const resolvedSku =
             varSku.trim().toUpperCase() ||
             generateAutoSku(parentProduct?.name ?? "ITEM", varName || "STD");
@@ -333,6 +542,20 @@ export function InventoryPage() {
             setError("Create or select a product variant first.");
             return;
         }
+        const selectedVar = allVariants.find(
+            (v) => v.variant_id === batchVariantId
+        );
+        const sellingPrice = selectedVar
+            ? Number(selectedVar.effective_price ?? selectedVar.basePrice)
+            : 0;
+        const buyingPrice = Number(batchUnitCost);
+        if (sellingPrice > 0 && buyingPrice > sellingPrice) {
+            setError(
+                `Alert: Buying price (${formatKES(buyingPrice)}) exceeds the item's selling price (${formatKES(sellingPrice)}). Update the selling price first so Selling Price >= Buying Price.`
+            );
+            return;
+        }
+
         setSavingBatch(true);
         setError(null);
         setFeedback(null);
@@ -341,7 +564,7 @@ export function InventoryPage() {
                 variant_id: batchVariantId,
                 batch_code:
                     batchCode.trim().toUpperCase() || generateAutoBatchCode(),
-                unit_cost: Number(batchUnitCost),
+                unit_cost: buyingPrice,
                 initial_quantity: Number(batchQty),
                 supplier_name: batchSupplier.trim() || null,
             });
@@ -363,8 +586,9 @@ export function InventoryPage() {
 
     function openAdjustModal(batch: InventoryBatch) {
         setSelectedBatch(batch);
+        setMovementType("adjustment");
         setDelta("0");
-        setReason("");
+        setNotes("");
     }
 
     async function handleAdjustSubmit(e: FormEvent) {
@@ -377,6 +601,25 @@ export function InventoryPage() {
             return;
         }
 
+        if (movementType === "damage_loss" && numericDelta >= 0) {
+            setError(
+                "Damage / Loss movements must have a negative quantity delta (e.g., -1)."
+            );
+            return;
+        }
+
+        if (movementType === "damage_loss" && !notes.trim()) {
+            setError("Notes are required when recording a damage or loss adjustment.");
+            return;
+        }
+
+        if (selectedBatch.remaining_quantity + numericDelta < 0) {
+            setError(
+                `Cannot deduct ${Math.abs(numericDelta)} units; only ${selectedBatch.remaining_quantity} remain in this batch.`
+            );
+            return;
+        }
+
         setSubmittingAdj(true);
         setError(null);
         setFeedback(null);
@@ -384,8 +627,9 @@ export function InventoryPage() {
             await adjustInventoryStock({
                 variant_id: selectedBatch.variant_id,
                 batch_id: selectedBatch.batch_id,
+                movement_type: movementType,
                 quantity_delta: numericDelta,
-                reason: reason.trim(),
+                notes: notes.trim() || undefined,
             });
             setFeedback(
                 `Adjusted stock for ${selectedBatch.sku || selectedBatch.batch_id.slice(0, 8)} by ${numericDelta > 0 ? `+${numericDelta}` : numericDelta}.`
@@ -401,6 +645,9 @@ export function InventoryPage() {
         }
     }
 
+    const inspectedCreatedAt = (inspectedProduct as { created_at?: string } | null)
+        ?.created_at;
+
     return (
         <AdminLayout>
             <div className="mx-auto max-w-6xl">
@@ -411,8 +658,8 @@ export function InventoryPage() {
                             Catalog, Inventory &amp; Stock Batches
                         </h1>
                         <p className="mt-1 text-xs text-zinc-500">
-                            Add or remove categories, products, and variants, and receive
-                            or adjust FIFO stock batches.
+                            Click any product card to view details, edit buying &amp; selling
+                            prices, or manage up to 3 photos.
                         </p>
                     </div>
 
@@ -509,14 +756,14 @@ export function InventoryPage() {
                     )}
                 </div>
 
-                {/* Live Storefront Catalogue Summary */}
+                {/* Clickable Storefront Products & Variants Grid */}
                 <div className="mt-6 rounded-2xl border border-zinc-200/70 bg-white p-5 shadow-2xs">
                     <div className="flex items-center justify-between">
                         <h2 className="text-xs font-extrabold uppercase tracking-wider text-zinc-950">
                             Storefront Products &amp; Variants ({products.length} products)
                         </h2>
                         <span className="text-xs text-zinc-400">
-                            {allVariants.length} total SKUs
+                            Click a product card to inspect or edit prices &amp; photos
                         </span>
                     </div>
 
@@ -527,78 +774,152 @@ export function InventoryPage() {
                         </p>
                     ) : (
                         <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                            {products.map((prod) => (
-                                <div
-                                    key={prod.product_id}
-                                    className="rounded-xl border border-zinc-200/80 bg-[#F4F5F9]/70 p-3.5"
-                                >
-                                    <div className="flex items-start justify-between gap-2">
-                                        <div className="min-w-0">
-                                            <span className="text-[10px] font-bold uppercase tracking-wider text-[#3B5BFD]">
-                                                {prod.category_name}
-                                            </span>
-                                            <p className="truncate text-sm font-bold text-zinc-950">
-                                                {prod.name}
-                                            </p>
-                                        </div>
-                                        <div className="flex shrink-0 items-center gap-2">
-                                            <span className="text-xs font-extrabold text-zinc-900">
-                                                {formatKES(prod.base_price)}
-                                            </span>
-                                            <button
-                                                type="button"
-                                                title={`Delete product ${prod.name}`}
-                                                onClick={() =>
-                                                    setDeleteTarget({
-                                                        kind: "product",
-                                                        id: prod.product_id,
-                                                        name: prod.name,
-                                                    })
-                                                }
-                                                className="rounded-lg p-1 text-zinc-400 transition hover:bg-red-100 hover:text-red-600"
-                                            >
-                                                <Trash2 className="h-3.5 w-3.5" />
-                                            </button>
-                                        </div>
-                                    </div>
+                            {products.map((prod) => {
+                                const thumb: string | undefined =
+                                    normalizeProductImages(prod)[0];
+                                const rawUnitCost = (
+                                    prod as { latest_unit_cost?: number | string | null }
+                                ).latest_unit_cost;
+                                const buyingCost =
+                                    rawUnitCost != null ? Number(rawUnitCost) : null;
+                                const sellingPrice = Number(prod.base_price);
 
-                                    <div className="mt-2.5 flex flex-wrap gap-1.5">
-                                        {prod.variants.length === 0 ? (
-                                            <span className="text-[11px] text-amber-600">
-                                                No variants yet — click &ldquo;Add Variant&rdquo;
-                                            </span>
-                                        ) : (
-                                            prod.variants.map((v) => (
-                                                <span
-                                                    key={v.variant_id}
-                                                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white py-0.5 pl-2 pr-1 text-[11px] font-medium text-zinc-700"
+                                return (
+                                    <div
+                                        key={prod.product_id}
+                                        onClick={() => openProductInspector(prod)}
+                                        role="button"
+                                        tabIndex={0}
+                                        onKeyDown={(e) => {
+                                            if (e.key === "Enter" || e.key === " ") {
+                                                e.preventDefault();
+                                                openProductInspector(prod);
+                                            }
+                                        }}
+                                        className="group cursor-pointer rounded-xl border border-zinc-200/80 bg-[#F4F5F9]/70 p-3.5 transition hover:border-[#3B5BFD] hover:bg-white hover:shadow-sm"
+                                    >
+                                        <div className="flex items-start justify-between gap-2.5">
+                                            <div className="flex min-w-0 items-center gap-2.5">
+                                                {thumb ? (
+                                                    <img
+                                                        src={thumb}
+                                                        alt={prod.name}
+                                                        className="h-12 w-12 shrink-0 rounded-lg border border-zinc-200 object-cover"
+                                                    />
+                                                ) : (
+                                                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-dashed border-zinc-300 bg-white text-[10px] font-bold text-zinc-400">
+                                                        NO PIC
+                                                    </div>
+                                                )}
+                                                <div className="min-w-0">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#3B5BFD]">
+                                                            {prod.category_name}
+                                                        </span>
+                                                        {prod.is_featured && (
+                                                            <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
+                                                                New Drop
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <p className="truncate text-sm font-bold text-zinc-950 group-hover:text-[#3B5BFD]">
+                                                        {prod.name}
+                                                    </p>
+                                                </div>
+                                            </div>
+
+                                            <div
+                                                className="flex shrink-0 items-center gap-1"
+                                                onClick={(e) => e.stopPropagation()}
+                                            >
+                                                <button
+                                                    type="button"
+                                                    title="Edit product, prices & photos"
+                                                    onClick={() => openProductInspector(prod)}
+                                                    className="rounded-lg p-1 text-zinc-400 transition hover:bg-blue-50 hover:text-[#3B5BFD]"
                                                 >
-                                                    <span>
-                                                        {v.variant_name} ({v.sku}):{" "}
-                                                        <strong className="text-zinc-950">
-                                                            {v.available_stock}
-                                                        </strong>
-                                                    </span>
-                                                    <button
-                                                        type="button"
-                                                        title={`Delete variant ${v.variant_name} (${v.sku})`}
-                                                        onClick={() =>
-                                                            setDeleteTarget({
-                                                                kind: "variant",
-                                                                id: v.variant_id,
-                                                                name: `${prod.name} — ${v.variant_name} (${v.sku})`,
-                                                            })
-                                                        }
-                                                        className="rounded p-0.5 text-zinc-400 transition hover:bg-red-100 hover:text-red-600"
-                                                    >
-                                                        <Trash2 className="h-3 w-3" />
-                                                    </button>
+                                                    <Pencil className="h-3.5 w-3.5" />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    title={`Delete product ${prod.name}`}
+                                                    onClick={() =>
+                                                        setDeleteTarget({
+                                                            kind: "product",
+                                                            id: prod.product_id,
+                                                            name: prod.name,
+                                                        })
+                                                    }
+                                                    className="rounded-lg p-1 text-zinc-400 transition hover:bg-red-100 hover:text-red-600"
+                                                >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        {/* Buying vs Selling Price Strip */}
+                                        <div className="mt-3 grid grid-cols-2 gap-2 rounded-lg border border-zinc-200/70 bg-white px-2.5 py-1.5 text-xs">
+                                            <div>
+                                                <span className="block text-[10px] font-semibold uppercase text-zinc-400">
+                                                    Selling Price
                                                 </span>
-                                            ))
-                                        )}
+                                                <span className="font-extrabold text-zinc-950">
+                                                    {formatKES(sellingPrice)}
+                                                </span>
+                                            </div>
+                                            <div className="border-l border-zinc-100 pl-2.5">
+                                                <span className="block text-[10px] font-semibold uppercase text-zinc-400">
+                                                    Buying Price
+                                                </span>
+                                                <span className="font-bold text-zinc-700">
+                                                    {buyingCost != null
+                                                        ? formatKES(buyingCost)
+                                                        : "No batch yet"}
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        <div
+                                            className="mt-2.5 flex flex-wrap gap-1.5"
+                                            onClick={(e) => e.stopPropagation()}
+                                        >
+                                            {prod.variants.length === 0 ? (
+                                                <span className="text-[11px] text-amber-600">
+                                                    No variants yet — click &ldquo;Add Variant&rdquo;
+                                                </span>
+                                            ) : (
+                                                prod.variants.map((v) => (
+                                                    <span
+                                                        key={v.variant_id}
+                                                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white py-0.5 pl-2 pr-1 text-[11px] font-medium text-zinc-700"
+                                                    >
+                                                        <span>
+                                                            {v.variant_name} ({v.sku}):{" "}
+                                                            <strong className="text-zinc-950">
+                                                                {v.available_stock}
+                                                            </strong>
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            title={`Delete variant ${v.variant_name} (${v.sku})`}
+                                                            onClick={() =>
+                                                                setDeleteTarget({
+                                                                    kind: "variant",
+                                                                    id: v.variant_id,
+                                                                    name: `${prod.name} — ${v.variant_name} (${v.sku})`,
+                                                                })
+                                                            }
+                                                            className="rounded p-0.5 text-zinc-400 transition hover:bg-red-100 hover:text-red-600"
+                                                        >
+                                                            <Trash2 className="h-3 w-3" />
+                                                        </button>
+                                                    </span>
+                                                ))
+                                            )}
+                                        </div>
                                     </div>
-                                </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     )}
                 </div>
@@ -610,7 +931,7 @@ export function InventoryPage() {
                             <tr>
                                 <th className="px-5 py-3.5">SKU / Product</th>
                                 <th className="px-5 py-3.5">Batch</th>
-                                <th className="px-5 py-3.5">Unit Cost</th>
+                                <th className="px-5 py-3.5">Buying Cost</th>
                                 <th className="px-5 py-3.5">Remaining</th>
                                 <th className="px-5 py-3.5 text-right">Action</th>
                             </tr>
@@ -688,6 +1009,262 @@ export function InventoryPage() {
                         </tbody>
                     </table>
                 </div>
+
+                {/* Product Inspector & Buying/Selling Price + 3-Photo Editor Modal */}
+                {inspectedProduct && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/45 p-4 backdrop-blur-xs">
+                        <form
+                            onSubmit={handleSaveInspectedProduct}
+                            className="my-auto w-full max-w-2xl rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl"
+                        >
+                            <div className="flex items-start justify-between gap-4">
+                                <div>
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#3B5BFD]">
+                                        {inspectedProduct.category_name}
+                                        {inspectedCreatedAt
+                                            ? ` • Created ${new Date(
+                                                inspectedCreatedAt
+                                            ).toLocaleDateString("en-KE")}`
+                                            : ""}
+                                    </span>
+                                    <h2 className="text-lg font-extrabold text-zinc-950">
+                                        Product Details, Pricing &amp; Gallery
+                                    </h2>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setInspectedProduct(null)}
+                                    className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+                                >
+                                    <X className="h-4 w-4" />
+                                </button>
+                            </div>
+
+                            {modalWarning && (
+                                <div className="mt-3 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700">
+                                    <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+                                    <span>{modalWarning}</span>
+                                </div>
+                            )}
+
+                            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Product Name
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={editName}
+                                        onChange={(e) => setEditName(e.target.value)}
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Selling Price (KES)
+                                    </label>
+                                    <input
+                                        type="number"
+                                        min={1}
+                                        step="0.01"
+                                        required
+                                        value={editSellingPrice}
+                                        onChange={(e) => setEditSellingPrice(e.target.value)}
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm font-bold text-zinc-900"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="mt-3">
+                                <label className="block text-xs font-semibold text-zinc-700">
+                                    Description
+                                </label>
+                                <textarea
+                                    rows={2}
+                                    value={editDescription}
+                                    onChange={(e) => setEditDescription(e.target.value)}
+                                    className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                />
+                            </div>
+
+                            {/* Editable Buying Prices (Batch Unit Costs) */}
+                            <div className="mt-4 rounded-xl border border-zinc-200 bg-[#F4F5F9]/70 p-3.5">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-xs font-bold uppercase tracking-wider text-zinc-700">
+                                        Buying Prices (Stock Batches)
+                                    </span>
+                                    <span className="text-[11px] text-zinc-500">
+                                        Selling price must be &ge; buying price
+                                    </span>
+                                </div>
+                                {(() => {
+                                    const variantIds = new Set(
+                                        inspectedProduct.variants.map((v) => v.variant_id)
+                                    );
+                                    const prodBatches = batches.filter((b) =>
+                                        variantIds.has(b.variant_id)
+                                    );
+                                    if (prodBatches.length === 0) {
+                                        return (
+                                            <p className="mt-2 text-xs text-zinc-500">
+                                                No stock batches received for this product yet.
+                                            </p>
+                                        );
+                                    }
+                                    return (
+                                        <div className="mt-2 space-y-2">
+                                            {prodBatches.map((b) => (
+                                                <div
+                                                    key={b.batch_id}
+                                                    className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs"
+                                                >
+                                                    <div>
+                                                        <span className="font-mono font-bold text-zinc-800">
+                                                            {b.batch_code || b.batch_id.slice(0, 8)}
+                                                        </span>
+                                                        <span className="ml-2 text-zinc-500">
+                                                            {b.variant_name} • {b.remaining_quantity}{" "}
+                                                            left
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="text-zinc-400">KES</span>
+                                                        <input
+                                                            type="number"
+                                                            min={1}
+                                                            step="0.01"
+                                                            value={
+                                                                batchCostEdits[b.batch_id] ??
+                                                                String(b.unit_cost)
+                                                            }
+                                                            onChange={(e) =>
+                                                                setBatchCostEdits((prev) => ({
+                                                                    ...prev,
+                                                                    [b.batch_id]: e.target.value,
+                                                                }))
+                                                            }
+                                                            className="w-28 rounded-lg border border-zinc-200 bg-[#F4F5F9] px-2.5 py-1 text-right font-bold text-zinc-900"
+                                                        />
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    );
+                                })()}
+                            </div>
+
+                            {/* Product Pictures (Max 3) */}
+                            <div className="mt-4">
+                                <div className="flex items-center justify-between">
+                                    <label className="text-xs font-semibold text-zinc-700">
+                                        Product Pictures ({editImages.length} / 3 max)
+                                    </label>
+                                    {editImages.length < 3 && (
+                                        <label className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[#3B5BFD] hover:underline">
+                                            <ImagePlus className="h-3.5 w-3.5" />
+                                            Upload Photo(s)
+                                            <input
+                                                type="file"
+                                                accept="image/*"
+                                                multiple
+                                                className="hidden"
+                                                onChange={(e) =>
+                                                    handleFileSelection(
+                                                        e,
+                                                        editImages,
+                                                        setEditImages,
+                                                        setModalWarning
+                                                    )
+                                                }
+                                            />
+                                        </label>
+                                    )}
+                                </div>
+
+                                {editImages.length < 3 && (
+                                    <div className="mt-2 flex gap-2">
+                                        <input
+                                            type="url"
+                                            value={editImageUrlInput}
+                                            onChange={(e) => setEditImageUrlInput(e.target.value)}
+                                            placeholder="Or paste image URL (https://...)"
+                                            className="flex-1 rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 text-xs text-zinc-900"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                const url = editImageUrlInput.trim();
+                                                if (!url || editImages.length >= 3) return;
+                                                setEditImages((prev) => [...prev, url]);
+                                                setEditImageUrlInput("");
+                                            }}
+                                            className="rounded-xl border border-zinc-200 px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
+                                        >
+                                            Add URL
+                                        </button>
+                                    </div>
+                                )}
+
+                                <div className="mt-2.5 grid grid-cols-3 gap-2.5">
+                                    {editImages.map((src, idx) => (
+                                        <div
+                                            key={idx}
+                                            className="relative overflow-hidden rounded-xl border border-zinc-200 bg-[#F4F5F9]"
+                                        >
+                                            <img
+                                                src={src}
+                                                alt={`Product ${idx + 1}`}
+                                                className="aspect-square w-full object-cover"
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setEditImages((prev) =>
+                                                        prev.filter((_, i) => i !== idx)
+                                                    )
+                                                }
+                                                className="absolute right-1.5 top-1.5 rounded-full bg-black/70 p-1 text-white hover:bg-red-600"
+                                            >
+                                                <X className="h-3 w-3" />
+                                            </button>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <div className="mt-4 flex items-center justify-between border-t border-zinc-100 pt-4">
+                                <label className="flex items-center gap-2 text-xs font-semibold text-zinc-700">
+                                    <input
+                                        type="checkbox"
+                                        checked={editFeatured}
+                                        onChange={(e) => setEditFeatured(e.target.checked)}
+                                        className="h-4 w-4 rounded border-zinc-300 accent-[#3B5BFD]"
+                                    />
+                                    New Drop badge (auto-expires 5 days after creation)
+                                </label>
+
+                                <div className="flex gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setInspectedProduct(null)}
+                                        className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
+                                    >
+                                        Close
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={savingProductEdits}
+                                        className="rounded-xl bg-[#3B5BFD] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                                    >
+                                        {savingProductEdits ? "Saving..." : "Save Changes"}
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                )}
 
                 {/* Confirmation Modal for Deleting Category / Product / Variant */}
                 <ConfirmDialog
@@ -776,41 +1353,60 @@ export function InventoryPage() {
                     </div>
                 )}
 
-                {/* Modal 2: Create Product */}
+                {/* Modal 2: Create Product (with up to 3 Pictures) */}
                 {productModalOpen && (
-                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
+                    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/40 p-4 backdrop-blur-xs">
                         <form
                             onSubmit={handleCreateProduct}
-                            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl"
+                            className="my-auto w-full max-w-lg rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl"
                         >
                             <h2 className="text-lg font-extrabold text-zinc-950">
                                 New Storefront Product
                             </h2>
                             <p className="mt-1 text-xs text-zinc-500">
-                                Publishes an active garment to the Urban Drift lookbook.
+                                Publishes an active garment with up to 3 pictures to the Urban
+                                Drift lookbook.
                             </p>
 
                             <div className="mt-4 space-y-4">
-                                <div>
-                                    <label className="block text-xs font-semibold text-zinc-700">
-                                        Category
-                                    </label>
-                                    <select
-                                        required
-                                        value={prodCategoryId}
-                                        onChange={(e) => setProdCategoryId(e.target.value)}
-                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
-                                    >
-                                        <option value="">Select category...</option>
-                                        {categories.map((c) => (
-                                            <option
-                                                key={c.category_id}
-                                                value={c.category_id}
-                                            >
-                                                {c.name}
-                                            </option>
-                                        ))}
-                                    </select>
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                    <div>
+                                        <label className="block text-xs font-semibold text-zinc-700">
+                                            Category
+                                        </label>
+                                        <select
+                                            required
+                                            value={prodCategoryId}
+                                            onChange={(e) => setProdCategoryId(e.target.value)}
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                        >
+                                            <option value="">Select category...</option>
+                                            {categories.map((c) => (
+                                                <option
+                                                    key={c.category_id}
+                                                    value={c.category_id}
+                                                >
+                                                    {c.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-semibold text-zinc-700">
+                                            Selling Price (KES)
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            step="0.01"
+                                            required
+                                            value={prodBasePrice}
+                                            onChange={(e) => setProdBasePrice(e.target.value)}
+                                            placeholder="3500"
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                        />
+                                    </div>
                                 </div>
 
                                 <div>
@@ -829,22 +1425,6 @@ export function InventoryPage() {
 
                                 <div>
                                     <label className="block text-xs font-semibold text-zinc-700">
-                                        Base Selling Price (KES)
-                                    </label>
-                                    <input
-                                        type="number"
-                                        min={1}
-                                        step="0.01"
-                                        required
-                                        value={prodBasePrice}
-                                        onChange={(e) => setProdBasePrice(e.target.value)}
-                                        placeholder="3500"
-                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
-                                    />
-                                </div>
-
-                                <div>
-                                    <label className="block text-xs font-semibold text-zinc-700">
                                         Description
                                     </label>
                                     <textarea
@@ -856,6 +1436,89 @@ export function InventoryPage() {
                                     />
                                 </div>
 
+                                {/* Up to 3 Pictures */}
+                                <div>
+                                    <div className="flex items-center justify-between">
+                                        <label className="text-xs font-semibold text-zinc-700">
+                                            Product Pictures ({prodImages.length} / 3 max)
+                                        </label>
+                                        {prodImages.length < 3 && (
+                                            <label className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[#3B5BFD] hover:underline">
+                                                <ImagePlus className="h-3.5 w-3.5" />
+                                                Upload Photo(s)
+                                                <input
+                                                    type="file"
+                                                    accept="image/*"
+                                                    multiple
+                                                    className="hidden"
+                                                    onChange={(e) =>
+                                                        handleFileSelection(
+                                                            e,
+                                                            prodImages,
+                                                            setProdImages,
+                                                            setError
+                                                        )
+                                                    }
+                                                />
+                                            </label>
+                                        )}
+                                    </div>
+
+                                    {prodImages.length < 3 && (
+                                        <div className="mt-2 flex gap-2">
+                                            <input
+                                                type="url"
+                                                value={prodImageUrlInput}
+                                                onChange={(e) =>
+                                                    setProdImageUrlInput(e.target.value)
+                                                }
+                                                placeholder="Or paste image URL (https://...)"
+                                                className="flex-1 rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 text-xs text-zinc-900"
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    const url = prodImageUrlInput.trim();
+                                                    if (!url || prodImages.length >= 3) return;
+                                                    setProdImages((prev) => [...prev, url]);
+                                                    setProdImageUrlInput("");
+                                                }}
+                                                className="rounded-xl border border-zinc-200 px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
+                                            >
+                                                Add URL
+                                            </button>
+                                        </div>
+                                    )}
+
+                                    {prodImages.length > 0 && (
+                                        <div className="mt-2.5 grid grid-cols-3 gap-2">
+                                            {prodImages.map((src, idx) => (
+                                                <div
+                                                    key={idx}
+                                                    className="relative overflow-hidden rounded-xl border border-zinc-200"
+                                                >
+                                                    <img
+                                                        src={src}
+                                                        alt={`Preview ${idx + 1}`}
+                                                        className="aspect-square w-full object-cover"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setProdImages((prev) =>
+                                                                prev.filter((_, i) => i !== idx)
+                                                            )
+                                                        }
+                                                        className="absolute right-1 top-1 rounded-full bg-black/70 p-1 text-white hover:bg-red-600"
+                                                    >
+                                                        <X className="h-3 w-3" />
+                                                    </button>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+
                                 <label className="flex items-center gap-2 text-xs font-semibold text-zinc-700">
                                     <input
                                         type="checkbox"
@@ -863,7 +1526,8 @@ export function InventoryPage() {
                                         onChange={(e) => setProdFeatured(e.target.checked)}
                                         className="h-4 w-4 rounded border-zinc-300 accent-[#3B5BFD]"
                                     />
-                                    Highlight with &ldquo;New Drop&rdquo; badge
+                                    Highlight with &ldquo;New Drop&rdquo; badge (auto-expires in
+                                    5 days)
                                 </label>
                             </div>
 
@@ -980,7 +1644,7 @@ export function InventoryPage() {
 
                                 <div>
                                     <label className="block text-xs font-semibold text-zinc-700">
-                                        Price Override (KES, Optional)
+                                        Selling Price Override (KES, Optional)
                                     </label>
                                     <input
                                         type="number"
@@ -990,7 +1654,7 @@ export function InventoryPage() {
                                         onChange={(e) =>
                                             setVarPriceOverride(e.target.value)
                                         }
-                                        placeholder="Leave blank to use product base price"
+                                        placeholder="Leave blank to use product selling price"
                                         className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
                                     />
                                 </div>
@@ -1016,7 +1680,7 @@ export function InventoryPage() {
                     </div>
                 )}
 
-                {/* Modal 4: Receive Stock Batch (with Auto-Generated Batch Code) */}
+                {/* Modal 4: Receive Stock Batch (with Auto-Generated Batch Code & Buying <= Selling check) */}
                 {batchModalOpen && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
                         <form
@@ -1027,8 +1691,8 @@ export function InventoryPage() {
                                 Receive Stock Batch (FIFO)
                             </h2>
                             <p className="mt-1 text-xs text-zinc-500">
-                                Adds sellable units and unit cost basis for COGS &amp;
-                                P&amp;L tracking.
+                                Adds sellable units and buying price basis (must be &le;
+                                selling price).
                             </p>
 
                             <div className="mt-4 space-y-4">
@@ -1050,7 +1714,8 @@ export function InventoryPage() {
                                                 key={v.variant_id}
                                                 value={v.variant_id}
                                             >
-                                                {v.productName} — {v.variant_name} ({v.sku})
+                                                {v.productName} — {v.variant_name} ({v.sku}) •
+                                                Sell: {formatKES(v.effective_price)}
                                             </option>
                                         ))}
                                     </select>
@@ -1073,7 +1738,7 @@ export function InventoryPage() {
                                     </div>
                                     <div>
                                         <label className="block text-xs font-semibold text-zinc-700">
-                                            Unit Cost (KES)
+                                            Buying Price / Unit Cost (KES)
                                         </label>
                                         <input
                                             type="number"
@@ -1174,6 +1839,35 @@ export function InventoryPage() {
                             <div className="mt-4 space-y-4">
                                 <div>
                                     <label className="block text-xs font-semibold text-zinc-700">
+                                        Movement Type
+                                    </label>
+                                    <select
+                                        value={movementType}
+                                        onChange={(e) => {
+                                            const nextType = e.target.value as
+                                                | "adjustment"
+                                                | "damage_loss";
+                                            setMovementType(nextType);
+                                            if (
+                                                nextType === "damage_loss" &&
+                                                Number(delta) > 0
+                                            ) {
+                                                setDelta(String(-Math.abs(Number(delta))));
+                                            }
+                                        }}
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    >
+                                        <option value="adjustment">
+                                            Cycle Count / Stock Adjustment (+ or −)
+                                        </option>
+                                        <option value="damage_loss">
+                                            Damage / Shrinkage Loss (− only)
+                                        </option>
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
                                         Quantity Delta (+ to add, − to deduct)
                                     </label>
                                     <input
@@ -1182,21 +1876,28 @@ export function InventoryPage() {
                                         required
                                         value={delta}
                                         onChange={(e) => setDelta(e.target.value)}
-                                        placeholder="e.g., -2 or 5"
+                                        placeholder={
+                                            movementType === "damage_loss"
+                                                ? "e.g., -2"
+                                                : "e.g., -2 or 5"
+                                        }
                                         className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
                                     />
                                 </div>
 
                                 <div>
                                     <label className="block text-xs font-semibold text-zinc-700">
-                                        Audit Reason
+                                        Audit Notes{" "}
+                                        {movementType === "damage_loss"
+                                            ? "(Required)"
+                                            : "(Recommended)"}
                                     </label>
                                     <input
                                         type="text"
-                                        required
+                                        required={movementType === "damage_loss"}
                                         minLength={3}
-                                        value={reason}
-                                        onChange={(e) => setReason(e.target.value)}
+                                        value={notes}
+                                        onChange={(e) => setNotes(e.target.value)}
                                         placeholder="e.g., Physical cycle count reconciliation"
                                         className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
                                     />

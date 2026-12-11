@@ -10,10 +10,12 @@ from app.core.database import get_db
 from app.services.auth_service import get_user_with_rbac
 
 bearer_scheme = HTTPBearer(auto_error=True)
+optional_bearer_scheme = HTTPBearer(auto_error=False)
+
 
 async def get_current_user(
-        credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
-        db: AsyncSession = Depends(get_db),
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     token = credentials.credentials
     credentials_exception = HTTPException(
@@ -22,33 +24,54 @@ async def get_current_user(
         headers={"WWW-AUTHENTICATE": "Bearer"},
     )
     try:
-         payload = jwt.decode(
-              token,
-              settings.JWT_SECRET_KEY,
-              algorithms=[settings.JWT_ALGORITHM],
-         )
-         user_id_str: str | None = payload.get("sub")
-         if not user_id_str:
-              raise credentials_exception
-         user_id = UUID(user_id_str)
+        payload = jwt.decode(
+            token,
+            settings.JWT_SECRET_KEY,
+            algorithms=[settings.JWT_ALGORITHM],
+        )
+        user_id_str: str | None = payload.get("sub")
+        if not user_id_str:
+            raise credentials_exception
+        user_id = UUID(user_id_str)
     except (jwt.PyJWTError, ValueError):
-         raise credentials_exception
+        raise credentials_exception
 
     user = await get_user_with_rbac(db, user_id)
     if not user:
-         raise credentials_exception
+        raise credentials_exception
 
     return user
 
-def require_permission(permission_code: str) -> Callable[..., Any]:
-     async def _permission_checker(
-               current_user: dict[str, Any] = Depends(get_current_user),
-     ) -> dict[str, Any]:
-          if permission_code not in current_user["permissions"]:
-               raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Missing required permissions: {permission_code}",
-               )
-          return current_user
 
-     return _permission_checker
+async def get_optional_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(optional_bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any] | None:
+    if not credentials or not credentials.credentials:
+        return None
+    try:
+        payload = jwt.decode(
+            credentials.credentials,
+            settings.JWT_SECRET_KEY,
+            algorithms=[settings.JWT_ALGORITHM],
+        )
+        user_id_str: str | None = payload.get("sub")
+        if not user_id_str:
+            return None
+        return await get_user_with_rbac(db, UUID(user_id_str))
+    except (jwt.PyJWTError, ValueError):
+        return None
+
+
+def require_permission(permission_code: str) -> Callable[..., Any]:
+    async def _permission_checker(
+        current_user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        if permission_code not in current_user["permissions"]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Missing required permissions: {permission_code}",
+            )
+        return current_user
+
+    return _permission_checker

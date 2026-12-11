@@ -1,21 +1,35 @@
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, ShoppingBag, Trash2 } from "lucide-react";
-import { useCart } from "../../context/CartContext";
+import { useCart, type CartItem } from "../../context/CartContext";
 import { useAuth } from "../../context/AuthContext";
 import { formatKES } from "../../api/catalogue";
 import { StorefrontNavbar } from "../../components/layout/StorefrontNavbar";
+import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 
 export function CartPage() {
     const { items, subtotal, updateQuantity, removeItem } = useCart();
     const { isAuthenticated } = useAuth();
     const navigate = useNavigate();
 
+    const [itemToRemove, setItemToRemove] = useState<CartItem | null>(null);
+
     function handleProceedCheckout() {
-        if (!isAuthenticated) {
-            navigate("/login", { state: { from: "/checkout" } });
+        navigate("/checkout");
+    }
+
+    function handleDecrement(item: CartItem) {
+        if (item.quantity <= 1) {
+            setItemToRemove(item);
             return;
         }
-        navigate("/checkout");
+        updateQuantity(item.variant_id, item.quantity - 1);
+    }
+
+    function handleConfirmRemove() {
+        if (!itemToRemove) return;
+        removeItem(itemToRemove.variant_id);
+        setItemToRemove(null);
     }
 
     return (
@@ -80,9 +94,7 @@ export function CartPage() {
                                         <div className="flex items-center rounded-lg border border-zinc-200 bg-[#F6F5F2]">
                                             <button
                                                 type="button"
-                                                onClick={() =>
-                                                    updateQuantity(item.variant_id, item.quantity - 1)
-                                                }
+                                                onClick={() => handleDecrement(item)}
                                                 className="px-2.5 py-1 text-zinc-700 hover:text-zinc-950"
                                             >
                                                 −
@@ -104,7 +116,7 @@ export function CartPage() {
 
                                         <button
                                             type="button"
-                                            onClick={() => removeItem(item.variant_id)}
+                                            onClick={() => setItemToRemove(item)}
                                             aria-label="Remove item"
                                             className="rounded-lg p-2 text-zinc-400 hover:bg-red-50 hover:text-red-600"
                                         >
@@ -127,7 +139,7 @@ export function CartPage() {
                             </div>
                             <p className="mt-2 text-xs text-zinc-500">
                                 Promo codes, delivery address, and M-Pesa Express checkout are
-                                completed on the next step.
+                                completed on the next step—no account required.
                             </p>
 
                             <button
@@ -137,11 +149,34 @@ export function CartPage() {
                             >
                                 {isAuthenticated
                                     ? "Proceed to Checkout"
-                                    : "Sign In to Checkout"}
+                                    : "Proceed to Guest Checkout"}
                             </button>
+
+                            {!isAuthenticated && (
+                                <p className="mt-3 text-center text-[11px] text-zinc-500">
+                                    Have an account?{" "}
+                                    <Link
+                                        to="/login"
+                                        state={{ from: "/checkout" }}
+                                        className="font-semibold text-zinc-900 underline"
+                                    >
+                                        Sign in
+                                    </Link>
+                                </p>
+                            )}
                         </div>
                     </div>
                 )}
+
+                <ConfirmDialog
+                    open={Boolean(itemToRemove)}
+                    danger
+                    title={`Remove ${itemToRemove?.product_name ?? "Item"}?`}
+                    message="Are you sure you want to remove this item from your shopping bag?"
+                    confirmLabel="Yes, Remove"
+                    onCancel={() => setItemToRemove(null)}
+                    onConfirm={handleConfirmRemove}
+                />
             </main>
         </div>
     );

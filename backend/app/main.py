@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
-from app.routers import auth, catalogue, inventory, mpesa, operations, orders
+from app.routers import auth, catalogue, inventory, mpesa, operations, orders, users
 
 from app.routers.promotions import router as promotions_router
 from app.routers.inventory_adjustments import router as inventory_adjustments_router
@@ -23,6 +23,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(users.router)
 app.include_router(catalogue.router)
 app.include_router(inventory.router)
 app.include_router(orders.router)
@@ -32,6 +33,7 @@ app.include_router(promotions_router)
 app.include_router(inventory_adjustments_router)
 app.include_router(returns_refunds_router)
 app.include_router(expenses_reports_router)
+
 
 @app.get("/health", tags=["System"])
 async def health_check() -> dict[str, str]:
