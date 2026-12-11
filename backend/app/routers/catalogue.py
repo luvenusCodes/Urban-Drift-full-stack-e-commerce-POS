@@ -114,13 +114,13 @@ async def list_products(
 ) -> list[ProductResponse]:
     await _ensure_product_images_column(db)
 
-    #Autp-expire "New Drop" highlight on products older than 5 days
+    # Auto-expire "New Drop" highlight on products older than 5 days
     await db.execute(
-        text(""" 
+        text("""
             UPDATE products
-            SET is_featured = FALSE, updated_at = NOW()
+            SET is_featured = FALSE
             WHERE is_featured = TRUE
-                AND created_at < NOW() - INTERVAL '5 days'
+              AND created_at < NOW() - INTERVAL '5 days'
         """)
     )
     await db.commit()
@@ -336,7 +336,7 @@ async def update_product(
                 detail=f"Selling price (KES {payload.base_price}) cannot be less than the buying price (KES {max_cost}).",
             )
 
-    set_clauses: list[str] = ["updated_at = NOW()"]
+    set_clauses: list[str] = []
     params: dict[str, Any] = {"product_id": product_id}
 
     if payload.name is not None:
@@ -357,6 +357,9 @@ async def update_product(
     if payload.image_urls is not None:
         set_clauses.append("image_urls = CAST(:image_urls AS jsonb)")
         params["image_urls"] = json.dumps(payload.image_urls)
+
+    if not set_clauses:
+        return await get_product(product_id, db)
 
     res = await db.execute(
         text(f"""
