@@ -112,19 +112,6 @@ async def list_products(
     include_non_active: bool = False,
     db: AsyncSession = Depends(get_db),
 ) -> list[ProductResponse]:
-    await _ensure_product_images_column(db)
-
-    # Auto-expire "New Drop" highlight on products older than 5 days
-    await db.execute(
-        text("""
-            UPDATE products
-            SET is_featured = FALSE
-            WHERE is_featured = TRUE
-              AND created_at < NOW() - INTERVAL '5 days'
-        """)
-    )
-    await db.commit()
-
     conditions = ["p.deleted_at IS NULL"]
     params: dict[str, Any] = {}
 
@@ -150,7 +137,7 @@ async def list_products(
                        FROM inventory_batches ib
                        JOIN product_variants pv2 ON pv2.variant_id = ib.variant_id
                        WHERE pv2.product_id = p.product_id AND pv2.deleted_at IS NULL
-                       ORDER BY ib.received_at DESC NULLS LAST, ib.created_at DESC
+                       ORDER BY ib.received_at DESC NULLS LAST, ib.batch_id DESC
                        LIMIT 1
                    ) AS latest_unit_cost,
                    p.created_by, p.created_at
@@ -202,8 +189,6 @@ async def get_product(
     product_id: UUID,
     db: AsyncSession = Depends(get_db),
 ) -> ProductResponse:
-    await _ensure_product_images_column(db)
-
     prod_res = await db.execute(
         text("""
             SELECT p.product_id, p.category_id, c.name AS category_name,
@@ -216,7 +201,7 @@ async def get_product(
                        FROM inventory_batches ib
                        JOIN product_variants pv2 ON pv2.variant_id = ib.variant_id
                        WHERE pv2.product_id = p.product_id AND pv2.deleted_at IS NULL
-                       ORDER BY ib.received_at DESC NULLS LAST, ib.created_at DESC
+                       ORDER BY ib.received_at DESC NULLS LAST, ib.batch_id DESC
                        LIMIT 1
                    ) AS latest_unit_cost,
                    p.created_by, p.created_at
