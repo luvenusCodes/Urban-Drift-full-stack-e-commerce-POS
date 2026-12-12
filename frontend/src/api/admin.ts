@@ -15,19 +15,35 @@ export interface OrderReturn {
     return_id: string;
     order_id: string;
     order_number?: string;
+    customer_name?: string | null;
+    customer_contact?: string | null;
     status: string;
     reason: string;
+    resolution_type?: "refund" | "exchange" | string;
+    photo_url?: string | null;
+    resolution_notes?: string | null;
     refund_amount?: string | number | null;
     restocked?: boolean;
     created_at: string;
     items?: ReturnRequestItem[];
 }
 
+export interface ReturnWindowAlert {
+    alert_id: string;
+    order_id: string;
+    order_number: string;
+    customer_name?: string | null;
+    customer_contact?: string | null;
+    tag: string;
+    days_since_purchase: number;
+    message: string;
+    created_at: string;
+}
+
 export interface ProcessReturnPayload {
-    status: "approved" | "rejected" | "refunded";
-    restock: boolean;
-    refund_amount?: number;
-    notes?: string;
+    status: "approved" | "rejected" | "completed";
+    restock_sellable_items: boolean;
+    resolution_notes?: string;
 }
 
 export interface InventoryBatch {
@@ -245,12 +261,17 @@ export async function fetchAllReturns(): Promise<OrderReturn[]> {
     return unwrapList<OrderReturn>(data);
 }
 
+export async function fetchReturnWindowAlerts(): Promise<ReturnWindowAlert[]> {
+    const { data } = await apiClient.get("/returns/alerts");
+    return unwrapList<ReturnWindowAlert>(data);
+}
+
 export async function processOrderReturn(
     returnId: string,
     payload: ProcessReturnPayload
 ): Promise<OrderReturn> {
-    const { data } = await apiClient.post<OrderReturn>(
-        `/returns/${returnId}/process`,
+    const { data } = await apiClient.patch<OrderReturn>(
+        `/returns/${returnId}`,
         payload
     );
     return data;
@@ -279,30 +300,53 @@ export async function adjustInventoryStock(payload: {
 }
 
 // -- Promotions --
+
+function normalizePromotion(raw: Record<string, unknown>): Promotion {
+    return {
+        promotion_id: String(raw.promotion_id ?? ""),
+        code: String(raw.code ?? ""),
+        description: raw.description != null ? String(raw.description) : null,
+        discount_type:
+            raw.discount_type === "fixed_amount" ? "fixed_amount" : "percentage",
+        discount_value: Number(raw.discount_value ?? 0),
+        min_order_amount: Number(raw.min_order_amount ?? 0),
+        max_uses:
+            raw.max_uses_total != null
+                ? Number(raw.max_uses_total)
+                : raw.max_uses != null
+                    ? Number(raw.max_uses)
+                    : null,
+        current_uses: Number(raw.current_uses ?? 0),
+        is_active: Boolean(raw.is_active),
+        starts_at: raw.starts_at != null ? String(raw.starts_at) : null,
+        expires_at: raw.expires_at != null ? String(raw.expires_at) : null,
+    };
+}
+
 export async function fetchPromotions(): Promise<Promotion[]> {
     const { data } = await apiClient.get("/promotions");
-    return unwrapList<Promotion>(data);
+    return unwrapList<Record<string, unknown>>(data).map(normalizePromotion);
 }
 
 export async function createPromotion(
     payload: CreatePromotionPayload
 ): Promise<Promotion> {
-    const { data } = await apiClient.post<Promotion>("/promotions", {
+    const { data } = await apiClient.post<Record<string, unknown>>("/promotions", {
         ...payload,
         code: payload.code.trim().toUpperCase(),
     });
-    return data;
+    return normalizePromotion(data);
 }
 
 export async function togglePromotionStatus(
     promotionId: string,
     isActive: boolean
 ): Promise<Promotion> {
-    const { data } = await apiClient.patch<Promotion>(
+    const { data } = await apiClient.patch<Record<string, unknown>>(
         `/promotions/${promotionId}`,
         { is_active: isActive }
     );
-    return data;
+    return normalizePromotion(data);
 }
 
 export async function deletePromotion(promotionId: string): Promise<void> {
@@ -343,5 +387,88 @@ export async function updateStaffUser(
     }
 ): Promise<StaffUser> {
     const { data } = await apiClient.patch(`/users/${userId}`, payload);
+    return data;
+}
+
+export type PosPaymentMethod = "cash" | "mpesa_till" | "mpesa_stk" | "bank_transfer";
+
+export async function recordManualOrderPayment(
+    orderId: string,
+    payload: {
+        payment_method: PosPaymentMethod;
+        amount: number;
+        external_reference?: string;
+    }
+): Promise<void> {
+    await apiClient.post(`/orders/${orderId}/payments`, {
+        payment_method: payload.payment_method,
+        amount: Math.round(payload.amount),
+        status: "completed",
+        external_reference: payload.external_reference?.trim() || undefined,
+    });
+}
+
+export interface AdminOrderDelivery {
+    delivery_id: string;
+    order_id: string;
+    status:
+    | "pending_outreach"
+    | "contacted"
+    | "arranged"
+    | "dispatched"
+    | "delivered"
+    | "failed_delivery"
+    | string;
+    handoff_method?:
+    | "shop_pickup"
+    | "local_rider"
+    | "parcel_courier"
+    | "matatu_sac_courier"
+    | string
+    | null;
+    courier_or_rider_details?: string | null;
+    agreed_fee?: string | number;
+    outreach_notes?: string | null;
+    dispatched_at?: string | null;
+    delivered_at?: string | null;
+}
+
+export interface AdminOrderDetail extends Order {
+    channel?: "online" | "in_store" | string;
+    customer_name?: string;
+    customer_email?: string | null;
+    customer_phone?: string | null;
+    delivery_town_or_county?: string | null;
+    delivery_notes?: string | null;
+    notes?: string | null;
+    placed_at?: string;
+    delivery?: AdminOrderDelivery | null;
+    payments?: Array<{
+        payment_id: string;
+        payment_method: string;
+        amount: string | number;
+        status: string;
+        external_reference?: string | null;
+    }>;
+    applied_promotion?: {
+        code_snapshot: string;
+        discount_applied: string | number;
+    } | null;
+}
+
+export async function updateOrderDelivery(
+    orderId: string,
+    payload: {
+        status: string;
+        handoff_method?: string;
+        courier_or_rider_details?: string;
+        agreed_fee?: number;
+        outreach_notes?: string;
+    }
+): Promise<AdminOrderDelivery> {
+    const { data } = await apiClient.patch<AdminOrderDelivery>(
+        `/orders/${orderId}/delivery`,
+        payload
+    );
     return data;
 }

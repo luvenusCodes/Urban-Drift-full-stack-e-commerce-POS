@@ -125,3 +125,82 @@ export async function lookupGuestOrder(
     });
     return data;
 }
+
+export type CustomerReturnReason =
+    | "Damaged on arrival"
+    | "Wrong size"
+    | "Wrong color"
+    | "Different item was ordered";
+
+export interface CustomerReturnLookupItem {
+    order_item_id: string;
+    variant_id: string;
+    sku_snapshot: string;
+    product_name_snapshot: string;
+    variant_name_snapshot: string;
+    quantity: number;
+    unit_price: number;
+    already_returned: number;
+}
+
+export interface CustomerReturnSummary {
+    return_id: string;
+    order_id: string;
+    order_number: string;
+    status: "requested" | "approved" | "rejected" | "completed";
+    reason: string;
+    resolution_type: "refund" | "exchange";
+    photo_url?: string | null;
+    resolution_notes?: string | null;
+    created_at: string;
+}
+
+export interface CustomerReturnLookupResponse {
+    order_id: string;
+    order_number: string;
+    status: string;
+    customer_name: string;
+    total_amount: number;
+    created_at: string;
+    days_since_purchase: number;
+    days_remaining: number;
+    items: CustomerReturnLookupItem[];
+    existing_returns: CustomerReturnSummary[];
+}
+
+export async function lookupOrderForReturn(
+    orderRef: string,
+    contact?: string
+): Promise<CustomerReturnLookupResponse> {
+    const { data } = await apiClient.get<CustomerReturnLookupResponse>(
+        "/returns/lookup-order",
+        {
+            params: {
+                order_ref: orderRef,
+                ...(contact ? { contact } : {}),
+            },
+        }
+    );
+    return data;
+}
+
+export async function submitCustomerReturn(payload: {
+    order_ref: string;
+    contact?: string;
+    reason: CustomerReturnReason;
+    additional_notes?: string;
+    resolution_type: "refund" | "exchange";
+    photo_url: string;
+    items: {
+        order_item_id: string;
+        quantity: number;
+        item_condition: "sellable" | "damaged";
+        restock: boolean;
+    }[];
+}): Promise<CustomerReturnSummary> {
+    const { data } = await apiClient.post<CustomerReturnSummary>(
+        "/returns/customer-submit",
+        payload
+    );
+    return data;
+}

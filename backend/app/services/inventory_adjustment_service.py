@@ -25,6 +25,7 @@ async def create_inventory_adjustment(
                 b.variant_id,
                 b.batch_code,
                 b.unit_cost,
+                b.initial_quantity,
                 b.remaining_quantity,
                 v.sku,
                 v.variant_name
@@ -61,11 +62,12 @@ async def create_inventory_adjustment(
         )
 
     try:
-        # 2. Update remaining_quantity on inventory_batches
+        # 2. Update remaining_quantity (and expand initial_quantity if positive adjustment exceeds initial_quantity)
         await db.execute(
             text("""
                 UPDATE inventory_batches
-                SET remaining_quantity = :new_qty
+                SET remaining_quantity = :new_qty,
+                    initial_quantity = GREATEST(initial_quantity, :new_qty)
                 WHERE batch_id = :batch_id
             """),
             {"new_qty": new_qty, "batch_id": payload.batch_id},

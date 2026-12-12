@@ -1,0 +1,678 @@
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+    AlertCircle,
+    Banknote,
+    Building2,
+    CheckCircle2,
+    Minus,
+    Plus,
+    Search,
+    ShoppingBag,
+    Smartphone,
+    Tag,
+    Trash2,
+} from "lucide-react";
+import {
+    fetchAdminProducts,
+    recordManualOrderPayment,
+    type PosPaymentMethod,
+} from "../../api/admin";
+import { formatKES } from "../../api/catalogue";
+import {
+    createOrder,
+    initiateMpesaStkPush,
+    normalizeKenyanPhone,
+    validatePromoCode,
+} from "../../api/orders";
+import type {
+    Order,
+    Product,
+    ProductVariant,
+    PromotionValidateResponse,
+} from "../../types/api";
+import { AdminLayout } from "../../components/layout/AdminLayout";
+
+interface PosCartLine {
+    variant_id: string;
+    product_name: string;
+    variant_name: string;
+    sku: string;
+    unit_price: number;
+    available_stock: number;
+    quantity: number;
+}
+
+export function PosCheckoutPage() {
+    const [products, setProducts] = useState<Product[]>([]);
+    const [loadingCatalog, setLoadingCatalog] = useState(true);
+    const [searchQuery, setSearchQuery] = useState("");
+
+    const [cart, setCart] = useState<PosCartLine[]>([]);
+    const [customerName, setCustomerName] = useState("Walk-in Customer");
+    const [customerPhone, setCustomerPhone] = useState("");
+    const [customerEmail, setCustomerEmail] = useState("");
+    const [manualDiscount, setManualDiscount] = useState("0");
+
+    const [promoInput, setPromoInput] = useState("");
+    const [appliedPromo, setAppliedPromo] = useState<PromotionValidateResponse | null>(null);
+    const [promoLoading, setPromoLoading] = useState(false);
+
+    const [paymentMethod, setPaymentMethod] = useState<PosPaymentMethod>("cash");
+    const [externalRef, setExternalRef] = useState("");
+    const [submitting, setSubmitting] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [completedOrder, setCompletedOrder] = useState<{
+        order: Order;
+        method: PosPaymentMethod;
+        reference?: string;
+    } | null>(null);
+
+    async function loadCatalog() {
+        setLoadingCatalog(true);
+        setError(null);
+        try {
+            const list = await fetchAdminProducts();
+            setProducts(list.filter((p) => p.status === "active"));
+        } catch (err) {
+            setError(
+                err instanceof Error ? err.message : "Failed to load POS catalog."
+            );
+        } finally {
+            setLoadingCatalog(false);
+        }
+    }
+
+    useEffect(() => {
+        loadCatalog();
+    }, []);
+
+    const sellableVariants = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        const rows: { product: Product; variant: ProductVariant }[] = [];
+        for (const p of products) {
+            for (const v of p.variants ?? []) {
+                if (!v.is_active) continue;
+                if (
+                    !q ||
+                    p.name.toLowerCase().includes(q) ||
+                    v.variant_name.toLowerCase().includes(q) ||
+                    v.sku.toLowerCase().includes(q) ||
+                    (v.barcode && v.barcode.toLowerCase().includes(q))
+                ) {
+                    rows.push({ product: p, variant: v });
+                }
+            }
+        }
+        return rows;
+    }, [products, searchQuery]);
+
+    function handleAddToCart(product: Product, variant: ProductVariant) {
+        setError(null);
+        setCompletedOrder(null);
+        const maxStock = Number(variant.available_stock ?? 0);
+        if (maxStock <= 0) {
+            setError(`${product.name} (${variant.sku}) is out of stock.`);
+            return;
+        }
+
+        const unitPrice = Math.round(
+            Number(variant.effective_price ?? product.base_price ?? 0)
+        );
+
+        setCart((prev) => {
+            const existing = prev.find((l) => l.variant_id === variant.variant_id);
+            if (existing) {
+                if (existing.quantity + 1 > maxStock) {
+                    setError(
+                        `Only ${maxStock} unit(s) available for ${variant.sku}.`
+                    );
+                    return prev;
+                }
+                return prev.map((l) =>
+                    l.variant_id === variant.variant_id
+                        ? { ...l, quantity: l.quantity + 1 }
+                        : l
+                );
+            }
+            return [
+                ...prev,
+                {
+                    variant_id: variant.variant_id,
+                    product_name: product.name,
+                    variant_name: variant.variant_name || "Standard",
+                    sku: variant.sku,
+                    unit_price: unitPrice,
+                    available_stock: maxStock,
+                    quantity: 1,
+                },
+            ];
+        });
+    }
+
+    function updateLineQty(variantId: string, delta: number) {
+        setError(null);
+        setCart((prev) =>
+            prev
+                .map((line) => {
+                    if (line.variant_id !== variantId) return line;
+                    const nextQty = line.quantity + delta;
+                    if (nextQty > line.available_stock) {
+                        setError(
+                            `Only ${line.available_stock} unit(s) available for ${line.sku}.`
+                        );
+                        return line;
+                    }
+                    return { ...line, quantity: nextQty };
+                })
+                .filter((line) => line.quantity > 0)
+        );
+    }
+
+    const subtotal = useMemo(
+        () => cart.reduce((sum, l) => sum + l.unit_price * l.quantity, 0),
+        [cart]
+    );
+
+    const promoDiscount = useMemo(() => {
+        if (!appliedPromo?.valid) return 0;
+        return Math.min(subtotal, Number(appliedPromo.discount_applied ?? 0));
+    }, [appliedPromo, subtotal]);
+
+    const extraDiscount = Math.max(0, Math.round(Number(manualDiscount || 0)));
+    const totalDiscount = Math.min(subtotal, promoDiscount + extraDiscount);
+    const totalPayable = Math.max(0, subtotal - totalDiscount);
+
+    async function handleApplyPromo() {
+        const code = promoInput.trim().toUpperCase();
+        if (!code || subtotal <= 0) return;
+        setPromoLoading(true);
+        setError(null);
+        try {
+            const res = await validatePromoCode(code, subtotal);
+            if (!res.valid) {
+                setAppliedPromo(null);
+                setError("Promo code is invalid.");
+            } else {
+                setAppliedPromo(res);
+            }
+        } catch (err) {
+            setAppliedPromo(null);
+            setError(
+                err instanceof Error ? err.message : "Could not validate promo code."
+            );
+        } finally {
+            setPromoLoading(false);
+        }
+    }
+
+    async function handleCompleteSale(e: FormEvent) {
+        e.preventDefault();
+        if (cart.length === 0) return;
+
+        const cleanName = customerName.trim() || "Walk-in Customer";
+        const normalizedPhone = customerPhone.trim()
+            ? normalizeKenyanPhone(customerPhone)
+            : "254700000000";
+
+        if (
+            paymentMethod === "mpesa_stk" &&
+            !/^254[17]\d{8}$/.test(normalizedPhone)
+        ) {
+            setError(
+                "Enter a valid Safaricom M-Pesa phone number (e.g., 0712345678) for STK Push."
+            );
+            return;
+        }
+
+        setSubmitting(true);
+        setError(null);
+        setCompletedOrder(null);
+        try {
+            const order = await createOrder({
+                channel: "in_store",
+                customer_name: cleanName,
+                customer_email: customerEmail.trim() || undefined,
+                customer_phone: normalizedPhone,
+                handoff_method: "shop_pickup",
+                promo_code: appliedPromo?.valid ? appliedPromo.code : undefined,
+                discount_amount: extraDiscount > 0 ? extraDiscount : undefined,
+                delivery_fee: 0,
+                notes: "In-store POS walk-in sale",
+                items: cart.map((line) => ({
+                    variant_id: line.variant_id,
+                    quantity: line.quantity,
+                })),
+            });
+
+            const backendTotal = Math.round(
+                Number(order.total_amount ?? totalPayable)
+            );
+
+            if (paymentMethod === "mpesa_stk") {
+                await initiateMpesaStkPush({
+                    order_id: order.order_id,
+                    phone_number: normalizedPhone,
+                    amount: backendTotal,
+                });
+            } else if (backendTotal > 0) {
+                await recordManualOrderPayment(order.order_id, {
+                    payment_method: paymentMethod,
+                    amount: backendTotal,
+                    external_reference: externalRef,
+                });
+            }
+
+            setCompletedOrder({
+                order,
+                method: paymentMethod,
+                reference: externalRef.trim() || undefined,
+            });
+            setCart([]);
+            setManualDiscount("0");
+            setPromoInput("");
+            setAppliedPromo(null);
+            setExternalRef("");
+            setCustomerName("Walk-in Customer");
+            setCustomerPhone("");
+            setCustomerEmail("");
+            await loadCatalog();
+        } catch (err) {
+            setError(
+                err instanceof Error ? err.message : "Failed to complete POS sale."
+            );
+        } finally {
+            setSubmitting(false);
+        }
+    }
+
+    return (
+        <AdminLayout>
+            <div className="mx-auto max-w-7xl">
+                <div className="flex flex-wrap items-end justify-between gap-4">
+                    <div>
+                        <h1 className="text-2xl font-extrabold tracking-tight text-zinc-950">
+                            In-Store POS Checkout
+                        </h1>
+                        <p className="mt-1 text-xs text-zinc-500">
+                            Ring up walk-in customers, apply discounts, and settle cash,
+                            M-Pesa, or bank transfers with atomic FIFO stock deduction.
+                        </p>
+                    </div>
+                </div>
+
+                {completedOrder && (
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+                        <div className="flex items-center gap-2.5">
+                            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+                            <div>
+                                <p className="font-bold">
+                                    Sale Completed — Order{" "}
+                                    <span className="font-mono">
+                                        {completedOrder.order.order_number}
+                                    </span>{" "}
+                                    ({formatKES(completedOrder.order.total_amount)})
+                                </p>
+                                <p className="text-xs text-emerald-700">
+                                    {completedOrder.method === "mpesa_stk"
+                                        ? "M-Pesa STK prompt sent to customer phone. Stock will deduct upon PIN confirmation."
+                                        : `Settled via ${completedOrder.method
+                                            .replace("_", " ")
+                                            .toUpperCase()}${completedOrder.reference
+                                                ? ` (Ref: ${completedOrder.reference})`
+                                                : ""
+                                        } · FIFO inventory deducted.`}
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {error && (
+                    <div className="mt-4 flex items-center gap-2 rounded-2xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-700">
+                        <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+                        <span>{error}</span>
+                    </div>
+                )}
+
+                <div className="mt-6 grid gap-6 lg:grid-cols-12">
+                    {/* Left: Product & Variant Picker */}
+                    <div className="space-y-4 lg:col-span-7">
+                        <div className="rounded-2xl border border-zinc-200/70 bg-white p-4 shadow-2xs">
+                            <div className="relative">
+                                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+                                <input
+                                    type="text"
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    placeholder="Search by product name, size/variant, SKU, or barcode..."
+                                    className="w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] py-2.5 pl-10 pr-4 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
+                                />
+                            </div>
+                        </div>
+
+                        {loadingCatalog ? (
+                            <div className="rounded-2xl border border-zinc-200/70 bg-white p-10 text-center text-xs text-zinc-400">
+                                Loading active inventory...
+                            </div>
+                        ) : sellableVariants.length === 0 ? (
+                            <div className="rounded-2xl border border-zinc-200/70 bg-white p-10 text-center text-xs text-zinc-400">
+                                No matching active product variants found.
+                            </div>
+                        ) : (
+                            <div className="grid gap-3 sm:grid-cols-2">
+                                {sellableVariants.map(({ product, variant }) => {
+                                    const stock = Number(variant.available_stock ?? 0);
+                                    const price = Number(
+                                        variant.effective_price ?? product.base_price ?? 0
+                                    );
+                                    const inCartQty =
+                                        cart.find((c) => c.variant_id === variant.variant_id)
+                                            ?.quantity ?? 0;
+
+                                    return (
+                                        <button
+                                            key={variant.variant_id}
+                                            type="button"
+                                            disabled={stock <= 0}
+                                            onClick={() => handleAddToCart(product, variant)}
+                                            className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition ${stock <= 0
+                                                ? "cursor-not-allowed border-zinc-200/60 bg-zinc-50 opacity-55"
+                                                : "border-zinc-200/80 bg-white shadow-2xs hover:border-[#3B5BFD]"
+                                                }`}
+                                        >
+                                            <div>
+                                                <div className="flex items-start justify-between gap-2">
+                                                    <span className="font-mono text-[11px] font-semibold text-zinc-400">
+                                                        {variant.sku}
+                                                    </span>
+                                                    <span
+                                                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${stock <= 0
+                                                            ? "bg-red-100 text-red-700"
+                                                            : stock <= 3
+                                                                ? "bg-amber-100 text-amber-800"
+                                                                : "bg-emerald-100 text-emerald-700"
+                                                            }`}
+                                                    >
+                                                        {stock <= 0
+                                                            ? "Out of stock"
+                                                            : `${stock} in stock`}
+                                                    </span>
+                                                </div>
+                                                <p className="mt-1.5 text-sm font-bold text-zinc-950">
+                                                    {product.name}
+                                                </p>
+                                                <p className="text-xs text-zinc-500">
+                                                    {variant.variant_name || "Standard"}
+                                                </p>
+                                            </div>
+
+                                            <div className="mt-3 flex items-center justify-between border-t border-zinc-100 pt-2.5">
+                                                <span className="text-sm font-extrabold text-[#3B5BFD]">
+                                                    {formatKES(price)}
+                                                </span>
+                                                <span className="inline-flex items-center gap-1 rounded-lg bg-[#F4F5F9] px-2.5 py-1 text-[11px] font-bold text-zinc-800">
+                                                    <Plus className="h-3 w-3" />
+                                                    {inCartQty > 0
+                                                        ? `In Bag (${inCartQty})`
+                                                        : "Add"}
+                                                </span>
+                                            </div>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Right: POS Cart & Settlement */}
+                    <form
+                        onSubmit={handleCompleteSale}
+                        className="space-y-4 lg:col-span-5"
+                    >
+                        <div className="rounded-2xl border border-zinc-200/70 bg-white p-5 shadow-2xs">
+                            <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
+                                <h2 className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-zinc-700">
+                                    <ShoppingBag className="h-4 w-4 text-[#3B5BFD]" />
+                                    Current Basket ({cart.reduce((s, c) => s + c.quantity, 0)})
+                                </h2>
+                                {cart.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setCart([])}
+                                        className="text-[11px] font-semibold text-rose-600 hover:underline"
+                                    >
+                                        Clear
+                                    </button>
+                                )}
+                            </div>
+
+                            {cart.length === 0 ? (
+                                <p className="py-8 text-center text-xs text-zinc-400">
+                                    Tap any product card on the left to add items.
+                                </p>
+                            ) : (
+                                <ul className="divide-y divide-zinc-100">
+                                    {cart.map((line) => (
+                                        <li
+                                            key={line.variant_id}
+                                            className="flex items-center justify-between gap-3 py-3"
+                                        >
+                                            <div className="min-w-0 flex-1">
+                                                <p className="truncate text-xs font-bold text-zinc-900">
+                                                    {line.product_name}
+                                                </p>
+                                                <p className="text-[11px] text-zinc-500">
+                                                    {line.variant_name} · {formatKES(line.unit_price)}
+                                                </p>
+                                            </div>
+                                            <div className="flex items-center gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        updateLineQty(line.variant_id, -1)
+                                                    }
+                                                    className="rounded-lg border border-zinc-200 p-1 text-zinc-600 hover:bg-zinc-100"
+                                                >
+                                                    <Minus className="h-3 w-3" />
+                                                </button>
+                                                <span className="w-6 text-center text-xs font-bold">
+                                                    {line.quantity}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        updateLineQty(line.variant_id, 1)
+                                                    }
+                                                    className="rounded-lg border border-zinc-200 p-1 text-zinc-600 hover:bg-zinc-100"
+                                                >
+                                                    <Plus className="h-3 w-3" />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        updateLineQty(
+                                                            line.variant_id,
+                                                            -line.quantity
+                                                        )
+                                                    }
+                                                    className="ml-1 rounded-lg p-1 text-zinc-400 hover:bg-red-50 hover:text-red-600"
+                                                >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                </button>
+                                            </div>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+
+                            {/* Customer Info */}
+                            <div className="mt-4 space-y-3 border-t border-zinc-100 pt-4">
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                    <div>
+                                        <label className="block text-[11px] font-semibold text-zinc-600">
+                                            Customer Name
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={customerName}
+                                            onChange={(e) => setCustomerName(e.target.value)}
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-[11px] font-semibold text-zinc-600">
+                                            Phone {paymentMethod === "mpesa_stk" ? "*" : "(Optional)"}
+                                        </label>
+                                        <input
+                                            type="tel"
+                                            required={paymentMethod === "mpesa_stk"}
+                                            value={customerPhone}
+                                            onChange={(e) => setCustomerPhone(e.target.value)}
+                                            placeholder="0712345678"
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
+                                        />
+                                    </div>
+                                </div>
+
+                                {/* Promo + Manual Discount */}
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                    <div>
+                                        <label className="block text-[11px] font-semibold text-zinc-600">
+                                            Promo Code
+                                        </label>
+                                        <div className="mt-1 flex gap-1.5">
+                                            <input
+                                                type="text"
+                                                value={promoInput}
+                                                onChange={(e) =>
+                                                    setPromoInput(e.target.value.toUpperCase())
+                                                }
+                                                placeholder="CODE"
+                                                className="w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-2.5 py-1.5 font-mono text-xs uppercase text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
+                                            />
+                                            <button
+                                                type="button"
+                                                disabled={promoLoading || !promoInput.trim()}
+                                                onClick={handleApplyPromo}
+                                                className="rounded-xl border border-zinc-200 px-2.5 py-1.5 text-[11px] font-bold text-zinc-700 hover:bg-zinc-100 disabled:opacity-40"
+                                            >
+                                                <Tag className="h-3.5 w-3.5" />
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-[11px] font-semibold text-zinc-600">
+                                            Counter Discount (KES)
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            step={1}
+                                            value={manualDiscount}
+                                            onChange={(e) => setManualDiscount(e.target.value)}
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
+                                        />
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Payment Method */}
+                            <div className="mt-4 border-t border-zinc-100 pt-4">
+                                <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                                    Payment Method
+                                </label>
+                                <div className="mt-2 grid grid-cols-2 gap-2">
+                                    {[
+                                        { id: "cash", label: "Cash", icon: Banknote },
+                                        {
+                                            id: "mpesa_till",
+                                            label: "M-Pesa Till",
+                                            icon: Smartphone,
+                                        },
+                                        {
+                                            id: "mpesa_stk",
+                                            label: "M-Pesa STK",
+                                            icon: Smartphone,
+                                        },
+                                        {
+                                            id: "bank_transfer",
+                                            label: "Bank / Card",
+                                            icon: Building2,
+                                        },
+                                    ].map((opt) => {
+                                        const Icon = opt.icon;
+                                        return (
+                                            <button
+                                                key={opt.id}
+                                                type="button"
+                                                onClick={() =>
+                                                    setPaymentMethod(opt.id as PosPaymentMethod)
+                                                }
+                                                className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${paymentMethod === opt.id
+                                                    ? "border-[#3B5BFD] bg-[#3B5BFD] text-white"
+                                                    : "border-zinc-200 bg-[#F4F5F9] text-zinc-700 hover:bg-zinc-100"
+                                                    }`}
+                                            >
+                                                <Icon className="h-3.5 w-3.5" />
+                                                {opt.label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+
+                                {paymentMethod !== "cash" &&
+                                    paymentMethod !== "mpesa_stk" && (
+                                        <div className="mt-3">
+                                            <label className="block text-[11px] font-semibold text-zinc-600">
+                                                M-Pesa / Bank Receipt Code (Optional)
+                                            </label>
+                                            <input
+                                                type="text"
+                                                value={externalRef}
+                                                onChange={(e) =>
+                                                    setExternalRef(e.target.value.toUpperCase())
+                                                }
+                                                placeholder="e.g., SL89K2M1P0"
+                                                className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 font-mono text-xs uppercase text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
+                                            />
+                                        </div>
+                                    )}
+                            </div>
+
+                            {/* Totals & Submit */}
+                            <div className="mt-4 space-y-1.5 border-t border-zinc-100 pt-4 text-xs">
+                                <div className="flex justify-between text-zinc-500">
+                                    <span>Subtotal</span>
+                                    <span>{formatKES(subtotal)}</span>
+                                </div>
+                                {totalDiscount > 0 && (
+                                    <div className="flex justify-between font-semibold text-emerald-700">
+                                        <span>Discount</span>
+                                        <span>−{formatKES(totalDiscount)}</span>
+                                    </div>
+                                )}
+                                <div className="flex justify-between pt-2 text-base font-extrabold text-zinc-950">
+                                    <span>Total Due</span>
+                                    <span className="text-[#3B5BFD]">
+                                        {formatKES(totalPayable)}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <button
+                                type="submit"
+                                disabled={submitting || cart.length === 0}
+                                className="mt-4 w-full rounded-xl bg-[#3B5BFD] py-3 text-xs font-extrabold uppercase tracking-wider text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+                            >
+                                {submitting
+                                    ? "Recording Sale..."
+                                    : `Complete POS Sale (${formatKES(totalPayable)})`}
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </AdminLayout>
+    );
+}

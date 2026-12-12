@@ -3,6 +3,7 @@ import {
     LayoutDashboard,
     LogOut,
     Package,
+    RotateCcw,
     Search,
     ShoppingBag,
     User,
@@ -77,8 +78,8 @@ export function StorefrontNavbar({
                     )}
                 </nav>
 
-                {/* Right Utility Icons & Cart */}
-                <div className="flex items-center gap-2 sm:gap-3">
+                {/* Right Utility Icons, Return & Bag */}
+                <div className="flex items-center gap-2 sm:gap-2.5">
                     {onSearchChange && (
                         <div className="relative hidden sm:block">
                             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
@@ -101,6 +102,15 @@ export function StorefrontNavbar({
                             <Package className="h-4 w-4" />
                         </Link>
                     )}
+
+                    <Link
+                        to="/returns"
+                        aria-label="Return item"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-900 transition hover:border-zinc-900"
+                    >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>Return</span>
+                    </Link>
 
                     <Link
                         to="/cart"

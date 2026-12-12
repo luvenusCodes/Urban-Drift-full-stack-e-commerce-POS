@@ -14,7 +14,10 @@ from app.dependencies.auth import get_current_user
 
 router = APIRouter(prefix="/users", tags=["Staff & Users"])
 
-def require_owner(current_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+
+def require_owner(
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
     roles = {str(r).lower() for r in current_user.get("roles", [])}
     if "owner" not in roles:
         raise HTTPException(
@@ -23,17 +26,20 @@ def require_owner(current_user: dict[str, Any] = Depends(get_current_user)) -> d
         )
     return current_user
 
+
 class StaffUserCreateRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=150)
     email: EmailStr
     password: str = Field(..., min_length=8, max_length=120)
     role_name: Literal["staff", "owner"] = "staff"
 
+
 class StaffUserUpdateRequest(BaseModel):
-    full_name: str | None = Field(default=None, min_length=2, max_lenght=150)
+    full_name: str | None = Field(default=None, min_length=2, max_length=150)
     status: Literal["active", "suspended"] | None = None
     role_name: Literal["staff", "owner"] | None = None
     password: str | None = Field(default=None, min_length=8, max_length=128)
+
 
 class StaffUserResponse(BaseModel):
     user_id: UUID
@@ -43,9 +49,10 @@ class StaffUserResponse(BaseModel):
     roles: list[str]
     created_at: datetime
 
+
 async def _fetch_staff_user(db: AsyncSession, user_id: UUID) -> StaffUserResponse:
     res = await db.execute(
-        text(""" 
+        text("""
             SELECT
                 u.user_id,
                 u.email,
@@ -62,7 +69,7 @@ async def _fetch_staff_user(db: AsyncSession, user_id: UUID) -> StaffUserRespons
             LEFT JOIN roles r
                 ON r.role_id = ur.role_id
             WHERE u.user_id = :user_id
-                AND u.deleted_at IS NULL
+              AND u.deleted_at IS NULL
             GROUP BY u.user_id, u.email, u.full_name, u.status, u.created_at
         """),
         {"user_id": user_id},
@@ -82,16 +89,17 @@ async def _fetch_staff_user(db: AsyncSession, user_id: UUID) -> StaffUserRespons
         created_at=row["created_at"],
     )
 
+
 @router.get(
     "",
     response_model=list[StaffUserResponse],
     dependencies=[Depends(require_owner)],
 )
-async def lidt_staff_users(
+async def list_staff_users(
     db: AsyncSession = Depends(get_db),
 ) -> list[StaffUserResponse]:
     res = await db.execute(
-        text(""" 
+        text("""
             SELECT
                 u.user_id,
                 u.email,
@@ -124,6 +132,7 @@ async def lidt_staff_users(
         for row in res.mappings().all()
     ]
 
+
 @router.post(
     "",
     response_model=StaffUserResponse,
@@ -149,7 +158,7 @@ async def create_staff_user(
 
     try:
         user_res = await db.execute(
-            text(""" 
+            text("""
                 INSERT INTO users (
                     email,
                     full_name,
@@ -173,7 +182,7 @@ async def create_staff_user(
         new_user_id = user_res.scalar_one()
 
         await db.execute(
-            text(""" 
+            text("""
                 INSERT INTO user_roles (user_id, role_id, assigned_by)
                 VALUES (:user_id, :role_id, :assigned_by)
             """),
@@ -183,7 +192,7 @@ async def create_staff_user(
                 "assigned_by": current_user["user_id"],
             },
         )
-        await db.comit()
+        await db.commit()
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(
@@ -192,6 +201,7 @@ async def create_staff_user(
         ) from exc
 
     return await _fetch_staff_user(db, new_user_id)
+
 
 @router.patch("/{user_id}", response_model=StaffUserResponse)
 async def update_staff_user(
@@ -212,7 +222,7 @@ async def update_staff_user(
             detail="You cannot remove the Owner role from your own account.",
         )
 
-    existing = await  db.execute(
+    existing = await db.execute(
         text("SELECT user_id FROM users WHERE user_id = :user_id AND deleted_at IS NULL"),
         {"user_id": user_id},
     )
@@ -236,7 +246,7 @@ async def update_staff_user(
         params["password_hash"] = hash_password(payload.password)
 
     await db.execute(
-        text(f""" 
+        text(f"""
             UPDATE users
             SET {", ".join(set_clauses)}
             WHERE user_id = :user_id
@@ -258,16 +268,16 @@ async def update_staff_user(
             )
 
         await db.execute(
-            text(""" 
+            text("""
                 UPDATE user_roles
                 SET revoked_at = NOW()
-                WHERE user_id = :user_id AND revoked_at IS null
+                WHERE user_id = :user_id AND revoked_at IS NULL
             """),
             {"user_id": user_id},
         )
         await db.execute(
-            text(""" 
-                INSERT INTO user_roles (user_id, role-id, assigned_by)
+            text("""
+                INSERT INTO user_roles (user_id, role_id, assigned_by)
                 VALUES (:user_id, :role_id, :assigned_by)
             """),
             {

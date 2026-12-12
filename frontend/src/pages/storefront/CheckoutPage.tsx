@@ -11,6 +11,7 @@ import {
     Tag,
     Truck,
     UserCheck,
+    XCircle,
 } from "lucide-react";
 import { useCart } from "../../context/CartContext";
 import { useAuth } from "../../context/AuthContext";
@@ -23,6 +24,7 @@ import {
 } from "../../api/orders";
 import type { PromotionValidateResponse } from "../../types/api";
 import { StorefrontNavbar } from "../../components/layout/StorefrontNavbar";
+import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 
 type DeliveryMethod = "delivery" | "shop_pickup";
 type PaymentProvider = "mpesa" | "airtel_money" | "card";
@@ -56,6 +58,7 @@ export function CheckoutPage() {
         useState<PaymentProvider>("mpesa");
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
 
     const discountAmount = useMemo(() => {
         if (!appliedPromo?.valid) return 0;
@@ -283,8 +286,8 @@ export function CheckoutPage() {
                                     type="button"
                                     onClick={() => setDeliveryMethod("delivery")}
                                     className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-xs font-bold transition ${deliveryMethod === "delivery"
-                                            ? "border-zinc-950 bg-zinc-950 text-white"
-                                            : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
+                                        ? "border-zinc-950 bg-zinc-950 text-white"
+                                        : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
                                         }`}
                                 >
                                     <Truck className="h-4 w-4" />
@@ -294,8 +297,8 @@ export function CheckoutPage() {
                                     type="button"
                                     onClick={() => setDeliveryMethod("shop_pickup")}
                                     className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-xs font-bold transition ${deliveryMethod === "shop_pickup"
-                                            ? "border-zinc-950 bg-zinc-950 text-white"
-                                            : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
+                                        ? "border-zinc-950 bg-zinc-950 text-white"
+                                        : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
                                         }`}
                                 >
                                     <Store className="h-4 w-4" />
@@ -493,8 +496,8 @@ export function CheckoutPage() {
                                 <div
                                     onClick={() => setPaymentProvider("mpesa")}
                                     className={`cursor-pointer rounded-xl border p-3.5 transition ${paymentProvider === "mpesa"
-                                            ? "border-zinc-950 bg-[#F6F5F2]"
-                                            : "border-zinc-200 hover:border-zinc-400"
+                                        ? "border-zinc-950 bg-[#F6F5F2]"
+                                        : "border-zinc-200 hover:border-zinc-400"
                                         }`}
                                 >
                                     <div className="flex items-center justify-between">
@@ -545,8 +548,8 @@ export function CheckoutPage() {
 
                                 <label
                                     className={`flex cursor-pointer items-center justify-between rounded-xl border p-3.5 transition ${paymentProvider === "airtel_money"
-                                            ? "border-zinc-950 bg-[#F6F5F2]"
-                                            : "border-zinc-200 hover:border-zinc-400"
+                                        ? "border-zinc-950 bg-[#F6F5F2]"
+                                        : "border-zinc-200 hover:border-zinc-400"
                                         }`}
                                 >
                                     <div className="flex items-center gap-3">
@@ -576,8 +579,8 @@ export function CheckoutPage() {
 
                                 <label
                                     className={`flex cursor-pointer items-center justify-between rounded-xl border p-3.5 transition ${paymentProvider === "card"
-                                            ? "border-zinc-950 bg-[#F6F5F2]"
-                                            : "border-zinc-200 hover:border-zinc-400"
+                                        ? "border-zinc-950 bg-[#F6F5F2]"
+                                        : "border-zinc-200 hover:border-zinc-400"
                                         }`}
                                 >
                                     <div className="flex items-center gap-3">
@@ -617,10 +620,33 @@ export function CheckoutPage() {
                                         ? `Send M-Pesa Prompt (${formatKES(finalTotal)})`
                                         : `Place Order (${formatKES(finalTotal)})`}
                             </button>
+
+                            <button
+                                type="button"
+                                disabled={submitting}
+                                onClick={() => setCancelConfirmOpen(true)}
+                                className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-white py-3 text-xs font-bold uppercase tracking-wider text-zinc-600 transition hover:border-red-300 hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
+                            >
+                                <XCircle className="h-3.5 w-3.5" />
+                                Cancel Order
+                            </button>
                         </div>
                     </div>
                 </form>
             </main>
+
+            <ConfirmDialog
+                open={cancelConfirmOpen}
+                title="Cancel Placing Order?"
+                message="Are you sure you want to cancel placing this order? Your items will remain in your shopping bag and you will return to your cart."
+                confirmLabel="Yes, Return to Cart"
+                cancelLabel="Continue Checkout"
+                onCancel={() => setCancelConfirmOpen(false)}
+                onConfirm={() => {
+                    setCancelConfirmOpen(false);
+                    navigate("/cart");
+                }}
+            />
         </div>
     );
 }

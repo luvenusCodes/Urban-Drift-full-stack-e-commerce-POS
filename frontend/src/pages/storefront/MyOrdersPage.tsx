@@ -1,8 +1,12 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
     AlertCircle,
+    Check,
     CheckCircle2,
+    Copy,
+    Download,
+    Mail,
     Package,
     RotateCcw,
     Search,
@@ -21,6 +25,10 @@ import { useAuth } from "../../context/AuthContext";
 import type { Order } from "../../types/api";
 import { StorefrontNavbar } from "../../components/layout/StorefrontNavbar";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
+import {
+    downloadOrderReceiptPdf,
+    type ReceiptOrderShape,
+} from "../../utils/receiptPdf";
 
 const STATUS_BADGES: Record<string, string> = {
     pending_payment: "border-amber-200 bg-amber-50 text-amber-800",
@@ -46,10 +54,11 @@ export function MyOrdersPage() {
         justOrderedContact?: string;
     } | null;
 
-    const [orders, setOrders] = useState<Order[]>([]);
+    const [orders, setOrders] = useState<ReceiptOrderShape[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<string | null>(null);
+    const [copiedOrderNum, setCopiedOrderNum] = useState(false);
 
     // Guest Order Lookup State
     const [guestOrderNumber, setGuestOrderNumber] = useState(
@@ -77,11 +86,10 @@ export function MyOrdersPage() {
         try {
             if (isAuthenticated) {
                 const list = await fetchMyOrders();
-                setOrders(list);
+                setOrders(list as ReceiptOrderShape[]);
                 return;
             }
 
-            // Guest mode: restore recent checkout order from state or sessionStorage
             let lookupNum = navState?.justOrderedNumber ?? "";
             let lookupContact = navState?.justOrderedContact ?? "";
             if (!lookupNum || !lookupContact) {
@@ -100,7 +108,7 @@ export function MyOrdersPage() {
                 setGuestOrderNumber(lookupNum);
                 setGuestContact(lookupContact);
                 const guestOrder = await lookupGuestOrder(lookupNum, lookupContact);
-                setOrders([guestOrder]);
+                setOrders([guestOrder as ReceiptOrderShape]);
             } else {
                 setOrders([]);
             }
@@ -118,6 +126,23 @@ export function MyOrdersPage() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isAuthenticated]);
 
+    const confirmedOrder = useMemo(() => {
+        if (!navState?.justOrderedNumber) return null;
+        return (
+            orders.find(
+                (o) =>
+                    o.order_number.toUpperCase() ===
+                    navState.justOrderedNumber!.toUpperCase()
+            ) ?? null
+        );
+    }, [orders, navState?.justOrderedNumber]);
+
+    function handleCopyOrderNumber(num: string) {
+        navigator.clipboard?.writeText(num);
+        setCopiedOrderNum(true);
+        setTimeout(() => setCopiedOrderNum(false), 2000);
+    }
+
     async function handleGuestLookup(e: FormEvent) {
         e.preventDefault();
         if (!guestOrderNumber.trim() || !guestContact.trim()) return;
@@ -134,7 +159,7 @@ export function MyOrdersPage() {
                     contact: guestContact.trim(),
                 })
             );
-            setOrders([found]);
+            setOrders([found as ReceiptOrderShape]);
         } catch (err) {
             setOrders([]);
             setError(
@@ -229,14 +254,155 @@ export function MyOrdersPage() {
             <StorefrontNavbar />
 
             <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+                {/* On-Site Order Confirmation & Virtual PDF Receipt Card */}
+                {confirmedOrder && (
+                    <section className="mb-8 overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-sm">
+                        <div className="bg-zinc-950 px-6 py-7 text-white sm:px-8">
+                            <div className="flex flex-wrap items-start justify-between gap-4">
+                                <div>
+                                    <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/20 px-3 py-1 text-xs font-bold text-emerald-300">
+                                        <CheckCircle2 className="h-3.5 w-3.5" />
+                                        Order Confirmed
+                                    </div>
+                                    <h1
+                                        style={{ fontFamily: "'Cinzel', Georgia, serif" }}
+                                        className="mt-3 text-2xl font-bold tracking-[0.14em]"
+                                    >
+                                        THANK YOU FOR YOUR ORDER
+                                    </h1>
+                                    <p className="mt-1 text-xs text-zinc-400">
+                                        Complete the M-Pesa prompt on your phone if requested.
+                                        {confirmedOrder.customer_email && (
+                                            <span className="ml-1 inline-flex items-center gap-1 text-zinc-200">
+                                                <Mail className="inline h-3 w-3" /> Confirmation sent
+                                                to <strong>{confirmedOrder.customer_email}</strong>.
+                                            </span>
+                                        )}
+                                    </p>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2.5">
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            handleCopyOrderNumber(confirmedOrder.order_number)
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 font-mono text-xs font-bold text-zinc-200 transition hover:border-zinc-500"
+                                    >
+                                        {copiedOrderNum ? (
+                                            <>
+                                                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                                Copied
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Copy className="h-3.5 w-3.5" />
+                                                {confirmedOrder.order_number}
+                                            </>
+                                        )}
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        onClick={() => downloadOrderReceiptPdf(confirmedOrder)}
+                                        className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider text-zinc-950 transition hover:bg-zinc-200"
+                                    >
+                                        <Download className="h-4 w-4" />
+                                        Download PDF Receipt
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="grid gap-4 border-b border-zinc-100 bg-[#F6F5F2] px-6 py-4 text-xs sm:grid-cols-3 sm:px-8">
+                            <div>
+                                <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                                    Customer
+                                </span>
+                                <span className="mt-0.5 block font-bold text-zinc-950">
+                                    {confirmedOrder.customer_name || "Customer"}
+                                </span>
+                                <span className="text-zinc-500">
+                                    {confirmedOrder.customer_phone ||
+                                        confirmedOrder.customer_email ||
+                                        "—"}
+                                </span>
+                            </div>
+
+                            <div>
+                                <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                                    Fulfillment
+                                </span>
+                                <span className="mt-0.5 block font-bold text-zinc-950">
+                                    {confirmedOrder.delivery_town_or_county ||
+                                        confirmedOrder.shipping_address ||
+                                        "In-Store Pickup"}
+                                </span>
+                                <span className="text-zinc-500">
+                                    7-day return &amp; exchange eligible
+                                </span>
+                            </div>
+
+                            <div className="sm:text-right">
+                                <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                                    Total Payable
+                                </span>
+                                <span className="mt-0.5 block text-lg font-extrabold text-zinc-950">
+                                    {formatKES(confirmedOrder.total_amount)}
+                                </span>
+                                <span className="uppercase text-zinc-500">
+                                    {confirmedOrder.status.replace(/_/g, " ")}
+                                </span>
+                            </div>
+                        </div>
+
+                        {confirmedOrder.items && confirmedOrder.items.length > 0 && (
+                            <div className="px-6 py-4 sm:px-8">
+                                <ul className="divide-y divide-zinc-100 text-xs">
+                                    {confirmedOrder.items.map((item) => {
+                                        const raw = item as typeof item & {
+                                            product_name_snapshot?: string;
+                                            variant_name_snapshot?: string;
+                                            sku_snapshot?: string;
+                                        };
+                                        return (
+                                            <li
+                                                key={item.order_item_id}
+                                                className="flex items-center justify-between py-2.5"
+                                            >
+                                                <div>
+                                                    <span className="font-bold text-zinc-950">
+                                                        {raw.product_name_snapshot ?? raw.product_name}
+                                                    </span>
+                                                    {raw.variant_name_snapshot && (
+                                                        <span className="ml-1.5 text-zinc-500">
+                                                            ({raw.variant_name_snapshot})
+                                                        </span>
+                                                    )}
+                                                    <span className="ml-2 font-mono text-[11px] text-zinc-400">
+                                                        × {item.quantity}
+                                                    </span>
+                                                </div>
+                                                <span className="font-bold text-zinc-950">
+                                                    {formatKES(item.line_total)}
+                                                </span>
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
+                            </div>
+                        )}
+                    </section>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                        <h1 className="text-2xl font-extrabold tracking-tight text-zinc-950">
+                        <h2 className="text-2xl font-extrabold tracking-tight text-zinc-950">
                             {isAuthenticated ? "My Orders" : "Track Order & Returns"}
-                        </h1>
+                        </h2>
                         <p className="mt-1 text-xs text-zinc-500">
-                            Track your Urban Drift deliveries, payment status, and 7-day
-                            returns.
+                            Track your Urban Drift deliveries, download PDF receipts, and
+                            manage 7-day returns.
                         </p>
                     </div>
                     <Link
@@ -291,19 +457,6 @@ export function MyOrdersPage() {
                     </form>
                 )}
 
-                {navState?.justOrderedNumber && (
-                    <div className="mt-5 flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
-                        <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
-                        <span>
-                            Order{" "}
-                            <strong className="font-mono">
-                                {navState.justOrderedNumber}
-                            </strong>{" "}
-                            placed! Complete the M-Pesa prompt on your phone if prompted.
-                        </span>
-                    </div>
-                )}
-
                 {feedback && (
                     <div className="mt-5 flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
                         <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
@@ -350,9 +503,7 @@ export function MyOrdersPage() {
                                 (order.items?.length ?? 0) > 0;
                             const canCancel =
                                 isAuthenticated && order.status === "pending_payment";
-                            const placedDate =
-                                (order as { placed_at?: string; created_at?: string })
-                                    .placed_at ?? order.created_at;
+                            const placedDate = order.placed_at ?? order.created_at;
 
                             return (
                                 <div
@@ -431,25 +582,26 @@ export function MyOrdersPage() {
 
                                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                                         {order.shipping_address ||
-                                            (
-                                                order as {
-                                                    delivery_town_or_county?: string | null;
-                                                }
-                                            ).delivery_town_or_county ? (
+                                            order.delivery_town_or_county ? (
                                             <p className="text-xs text-zinc-500">
                                                 Delivery:{" "}
                                                 {order.shipping_address ??
-                                                    (
-                                                        order as {
-                                                            delivery_town_or_county?: string;
-                                                        }
-                                                    ).delivery_town_or_county}
+                                                    order.delivery_town_or_county}
                                             </p>
                                         ) : (
                                             <span />
                                         )}
 
-                                        <div className="flex items-center gap-2">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => downloadOrderReceiptPdf(order)}
+                                                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-zinc-800 transition hover:border-zinc-950"
+                                            >
+                                                <Download className="h-3.5 w-3.5" />
+                                                Receipt PDF
+                                            </button>
+
                                             {canCancel && (
                                                 <button
                                                     type="button"

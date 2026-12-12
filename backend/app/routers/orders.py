@@ -75,8 +75,15 @@ async def create_order(
         notify_order_created,
         customer_email=order.customer_email or "",
         customer_phone=order.customer_phone,
+        customer_name=order.customer_name,
         order_number=order.order_number,
         total_amount=order.total_amount,
+        subtotal_amount=order.subtotal_amount,
+        discount_amount=order.discount_amount,
+        delivery_fee=order.delivery_fee,
+        handoff_method=payload.handoff_method,
+        delivery_address=order.delivery_town_or_county,
+        items=[item.model_dump() for item in order.items],
     )
     return order
 
@@ -137,7 +144,7 @@ async def list_orders(
         sql += " WHERE status = :status"
         params["status"] = status_filter
     else:
-        sql += " WHERE status IN ('paid', 'out_for_delivery', 'completed')"
+        sql += " WHERE status IN ('paid', 'processing', 'ready_for_pickup', 'out_for_delivery', 'completed')"
     sql += " ORDER BY placed_at DESC LIMIT :limit"
 
     res = await db.execute(text(sql), params)

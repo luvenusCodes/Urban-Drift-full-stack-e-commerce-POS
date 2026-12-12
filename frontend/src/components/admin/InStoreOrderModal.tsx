@@ -10,6 +10,7 @@ import {
 import { fetchAdminProducts } from "../../api/admin";
 import {
     createOrder,
+    initiateMpesaStkPush,
     normalizeKenyanPhone,
     validatePromoCode,
 } from "../../api/orders";
@@ -31,6 +32,8 @@ interface InStoreOrderModalProps {
     onOrderCreated?: (orderNumber: string) => void;
 }
 
+type ModalPaymentChoice = "cash" | "mpesa_till" | "mpesa_stk" | "card";
+
 export function InStoreOrderModal({
     open,
     onClose,
@@ -44,9 +47,8 @@ export function InStoreOrderModal({
 
     const [customerName, setCustomerName] = useState("Walk-in Customer");
     const [customerPhone, setCustomerPhone] = useState("");
-    const [paymentMethod, setPaymentMethod] = useState<
-        "cash" | "mpesa_till" | "mpesa_stk" | "card"
-    >("cash");
+    const [paymentMethod, setPaymentMethod] =
+        useState<ModalPaymentChoice>("cash");
     const [mpesaCode, setMpesaCode] = useState("");
     const [markPaidNow, setMarkPaidNow] = useState(true);
 
@@ -61,6 +63,7 @@ export function InStoreOrderModal({
         if (!open) return;
         let active = true;
         setLoadingCatalogue(true);
+        setError(null);
         fetchAdminProducts()
             .then((list) => {
                 if (!active) return;
@@ -95,14 +98,16 @@ export function InStoreOrderModal({
                 const stock = Number(
                     raw.available_stock ?? raw.stock_quantity ?? 0
                 );
-                const price = Number(raw.price_override ?? p.base_price ?? 0);
+                const price = Number(
+                    raw.effective_price ?? raw.price_override ?? p.base_price ?? 0
+                );
                 const variantTitle =
                     raw.variant_name ??
                     [raw.size, raw.color].filter(Boolean).join(" / ");
                 opts.push({
                     variant_id: raw.variant_id,
                     label: `${p.name}${variantTitle ? ` — ${variantTitle}` : ""} (${raw.sku}) [${stock} in stock]`,
-                    unit_price: price,
+                    unit_price: Math.round(price),
                     stock,
                 });
             }
@@ -152,7 +157,7 @@ export function InStoreOrderModal({
         try {
             const res = await validatePromoCode(promoCode, subtotal);
             if (res.valid) {
-                setDiscountAmount(Number(res.discount_applied ?? 0));
+                setDiscountAmount(Math.round(Number(res.discount_applied ?? 0)));
                 setPromoApplied(res.code);
             } else {
                 setDiscountAmount(0);
@@ -177,6 +182,16 @@ export function InStoreOrderModal({
             ? normalizeKenyanPhone(customerPhone)
             : "254700000000";
 
+        if (
+            paymentMethod === "mpesa_stk" &&
+            !/^254[17]\d{8}$/.test(normalizedPhone)
+        ) {
+            setError(
+                "Enter a valid Safaricom M-Pesa phone number (e.g., 0712345678) for M-Pesa Express."
+            );
+            return;
+        }
+
         setSubmitting(true);
         setError(null);
         try {
@@ -188,19 +203,37 @@ export function InStoreOrderModal({
                 promo_code: promoApplied ?? undefined,
                 discount_amount: discountAmount > 0 ? discountAmount : undefined,
                 delivery_fee: 0,
+                notes:
+                    paymentMethod === "card"
+                        ? "In-store POS sale (Card / PDQ)"
+                        : "In-store POS sale",
                 items: lines.map((l) => ({
                     variant_id: l.variant_id,
                     quantity: l.quantity,
                 })),
             });
 
-            if (markPaidNow && finalTotal > 0) {
-                await apiClient.post(`/orders/${order.order_id}/payments`, {
-                    provider: paymentMethod,
-                    amount: finalTotal,
-                    mpesa_receipt_number: mpesaCode.trim() || undefined,
-                    notes: "Recorded via In-Store POS",
-                });
+            const payableAmount = Math.round(
+                Number(order.total_amount ?? finalTotal)
+            );
+
+            if (payableAmount > 0) {
+                if (paymentMethod === "mpesa_stk" && !mpesaCode.trim()) {
+                    await initiateMpesaStkPush({
+                        order_id: order.order_id,
+                        phone_number: normalizedPhone,
+                        amount: payableAmount,
+                    });
+                } else if (markPaidNow) {
+                    const backendMethod =
+                        paymentMethod === "card" ? "bank_transfer" : paymentMethod;
+                    await apiClient.post(`/orders/${order.order_id}/payments`, {
+                        payment_method: backendMethod,
+                        amount: payableAmount,
+                        status: "completed",
+                        external_reference: mpesaCode.trim() || undefined,
+                    });
+                }
             }
 
             setLines([]);
@@ -374,10 +407,11 @@ export function InStoreOrderModal({
                     </div>
                     <div>
                         <label className="block text-xs font-semibold text-zinc-700">
-                            Customer Phone (Optional)
+                            Customer Phone {paymentMethod === "mpesa_stk" ? "*" : "(Optional)"}
                         </label>
                         <input
                             type="tel"
+                            required={paymentMethod === "mpesa_stk"}
                             value={customerPhone}
                             onChange={(e) => setCustomerPhone(e.target.value)}
                             placeholder="0712345678"
@@ -423,13 +457,7 @@ export function InStoreOrderModal({
                         <select
                             value={paymentMethod}
                             onChange={(e) =>
-                                setPaymentMethod(
-                                    e.target.value as
-                                    | "cash"
-                                    | "mpesa_till"
-                                    | "mpesa_stk"
-                                    | "card"
-                                )
+                                setPaymentMethod(e.target.value as ModalPaymentChoice)
                             }
                             className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900"
                         >
@@ -452,17 +480,15 @@ export function InStoreOrderModal({
                         Mark order as Paid immediately
                     </label>
 
-                    {markPaidNow &&
-                        (paymentMethod === "mpesa_till" ||
-                            paymentMethod === "mpesa_stk") && (
-                            <input
-                                type="text"
-                                value={mpesaCode}
-                                onChange={(e) => setMpesaCode(e.target.value.toUpperCase())}
-                                placeholder="M-Pesa Receipt (e.g., SL89K2M1P0)"
-                                className="w-56 rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 font-mono text-xs uppercase text-zinc-900"
-                            />
-                        )}
+                    {markPaidNow && paymentMethod !== "cash" && (
+                        <input
+                            type="text"
+                            value={mpesaCode}
+                            onChange={(e) => setMpesaCode(e.target.value.toUpperCase())}
+                            placeholder="M-Pesa / PDQ Ref (e.g., SL89K2M1P0)"
+                            className="w-56 rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 font-mono text-xs uppercase text-zinc-900"
+                        />
+                    )}
                 </div>
 
                 {/* Footer Total & Submit */}

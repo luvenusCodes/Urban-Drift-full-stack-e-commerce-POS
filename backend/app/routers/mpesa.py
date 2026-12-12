@@ -6,7 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import get_db
-from app.dependencies.auth import require_permission
+from app.dependencies.auth import get_optional_current_user, require_permission
 from app.schemas.mpesa import (
     MpesaPaymentStatusResponse,
     StkCallbackAck,
@@ -54,9 +54,21 @@ def _verify_daraja_webhook(request: Request, token: str | None) -> None:
 async def trigger_stk_push(
     payload: StkPushInitiateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: dict[str, Any] = Depends(require_permission("payments:record_manual")),
+    current_user: dict[str, Any] | None = Depends(get_optional_current_user),
 ) -> StkPushInitiateResponse:
-    return await initiate_stk_push(db, payload, recorded_by=current_user["user_id"])
+    order_res = await db.execute(
+        text("SELECT order_id, status FROM orders WHERE order_id = :order_id"),
+        {"order_id": payload.order_id},
+    )
+    order_row = order_res.mappings().first()
+    if not order_row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found.",
+        )
+
+    recorded_by = current_user["user_id"] if current_user else None
+    return await initiate_stk_push(db, payload, recorded_by=recorded_by)
 
 
 @router.post(

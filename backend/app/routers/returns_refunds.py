@@ -5,23 +5,68 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.dependencies.auth import get_current_user, require_permission
+from app.dependencies.auth import (
+    get_current_user,
+    get_optional_current_user,
+    require_permission,
+)
 from app.schemas.returns_refunds import (
+    CustomerReturnSubmitRequest,
     RefundCreateRequest,
     RefundResponse,
     ReturnRequestCreate,
     ReturnRequestResponse,
     ReturnReviewUpdate,
     ReturnStatus,
+    ReturnWindowAlertResponse,
 )
 from app.services.returns_refunds_service import (
     create_return_request,
     list_return_requests,
+    list_return_window_alerts,
+    lookup_order_for_customer_return,
     record_order_refund,
     review_return_request,
+    submit_customer_return,
 )
 
 router = APIRouter(tags=["Returns & Refunds"])
+
+
+@router.get("/returns/lookup-order")
+async def customer_lookup_order_for_return(
+    order_ref: str = Query(..., min_length=2),
+    contact: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await lookup_order_for_customer_return(db, order_ref=order_ref, contact=contact)
+
+
+@router.post(
+    "/returns/customer-submit",
+    response_model=ReturnRequestResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def customer_submit_return(
+    payload: CustomerReturnSubmitRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict[str, Any] | None = Depends(get_optional_current_user),
+) -> ReturnRequestResponse:
+    actor_id = current_user["user_id"] if current_user else None
+    return await submit_customer_return(db, payload, actor_id=actor_id)
+
+
+@router.get(
+    "/returns/alerts",
+    response_model=list[ReturnWindowAlertResponse],
+    dependencies=[Depends(get_current_user)],
+)
+async def get_return_window_alerts(
+    limit: int = Query(default=50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+) -> list[ReturnWindowAlertResponse]:
+    return await list_return_window_alerts(db, limit=limit)
+
 
 @router.post(
     "/orders/{order_id}/returns",
@@ -36,6 +81,7 @@ async def submit_return_request(
 ) -> ReturnRequestResponse:
     return await create_return_request(db, order_id, payload, actor_id=current_user["user_id"])
 
+
 @router.get(
     "/returns",
     response_model=list[ReturnRequestResponse],
@@ -49,6 +95,7 @@ async def get_returns(
 ) -> list[ReturnRequestResponse]:
     return await list_return_requests(db, status_filter=status_filter, limit=limit, offset=offset)
 
+
 @router.patch(
     "/returns/{return_id}",
     response_model=ReturnRequestResponse,
@@ -60,6 +107,7 @@ async def update_return_status(
     current_user: dict[str, Any] = Depends(require_permission("returns:manage")),
 ) -> ReturnRequestResponse:
     return await review_return_request(db, return_id, payload, reviewer_id=current_user["user_id"])
+
 
 @router.post(
     "/orders/{order_id}/refunds",

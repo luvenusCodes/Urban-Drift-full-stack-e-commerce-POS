@@ -20,6 +20,7 @@ from app.services.expenses_reports_service import (
     create_expense,
     create_expense_category,
     get_monthly_pnl,
+    list_all_monthly_pnl,
     list_expense_categories,
     list_expenses,
     void_expense,
@@ -34,6 +35,12 @@ router = APIRouter(tags=["Expenses & Financial Reports"])
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_permission("expenses:create"))],
 )
+@router.post(
+    "/expenses/categories",
+    response_model=ExpenseCategoryResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("expenses:create"))],
+)
 async def add_expense_category(
     payload: ExpenseCategoryCreate,
     db: AsyncSession = Depends(get_db),
@@ -43,6 +50,11 @@ async def add_expense_category(
 
 @router.get(
     "/expense-categories",
+    response_model=list[ExpenseCategoryResponse],
+    dependencies=[Depends(require_permission("expenses:read"))],
+)
+@router.get(
+    "/expenses/categories",
     response_model=list[ExpenseCategoryResponse],
     dependencies=[Depends(require_permission("expenses:read"))],
 )
@@ -74,6 +86,7 @@ async def record_expense(
 async def get_expenses(
     category_id: UUID | None = Query(default=None),
     status_filter: ExpenseStatus | None = Query(default=None),
+    include_voided: bool = Query(default=True),
     start_date: date | None = Query(default=None),
     end_date: date | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
@@ -84,6 +97,7 @@ async def get_expenses(
         db,
         category_id=category_id,
         status_filter=status_filter,
+        include_voided=include_voided,
         start_date=start_date,
         end_date=end_date,
         limit=limit,
@@ -107,7 +121,7 @@ async def void_recorded_expense(
 @router.get(
     "/reports/pnl",
     response_model=MonthlyPnLResponse,
-    dependencies=[Depends(require_permission("reports:financial"))],
+    dependencies=[Depends(require_permission("report:financial"))],
 )
 async def monthly_profit_and_loss(
     year: int = Query(..., ge=2020, le=2100),
@@ -115,3 +129,14 @@ async def monthly_profit_and_loss(
     db: AsyncSession = Depends(get_db),
 ) -> MonthlyPnLResponse:
     return await get_monthly_pnl(db, year=year, month=month)
+
+
+@router.get(
+    "/reports/monthly-pnl",
+    dependencies=[Depends(require_permission("report:financial"))],
+)
+async def all_monthly_profit_and_loss(
+    months_back: int = Query(default=12, ge=1, le=36),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return await list_all_monthly_pnl(db, months_back=months_back)

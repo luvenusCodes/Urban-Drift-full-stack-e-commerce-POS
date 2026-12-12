@@ -157,26 +157,24 @@ export async function fetchMonthlyPnL(
     year: number,
     month: number
 ): Promise<MonthlyPnLReport & { order_count?: number }> {
-    const rows = await fetchAllMonthlyPnL();
-    const targetPrefix = `${year}-${String(month).padStart(2, "0")}`;
-    const match = rows.find((r) => r.month_start.startsWith(targetPrefix));
+    const { data } = await apiClient.get<Record<string, unknown>>("/reports/pnl", {
+        params: { year, month },
+    });
 
-    const grossRevenue = match?.gross_revenue ?? 0;
-    const totalRefunds = match?.total_refunds ?? 0;
-    const netRevenue = match?.net_revenue ?? 0;
-    const totalDiscounts = Math.max(0, grossRevenue - totalRefunds - netRevenue);
+    const grossSales = Number(data.gross_sales ?? 0);
+    const deliveryFees = Number(data.delivery_fees_collected ?? 0);
 
     return {
         year,
         month,
-        order_count: match?.order_count ?? 0,
-        gross_revenue: grossRevenue,
-        total_discounts: totalDiscounts,
-        total_refunds: totalRefunds,
-        net_revenue: netRevenue,
-        total_cogs: match?.net_cogs ?? 0,
-        gross_profit: match?.gross_profit ?? 0,
-        total_expenses: match?.operating_expenses ?? 0,
-        net_profit: match?.net_profit ?? 0,
+        order_count: Number(data.orders_count ?? 0),
+        gross_revenue: grossSales + deliveryFees,
+        total_discounts: Number(data.discounts_total ?? 0),
+        total_refunds: Number(data.refunds_total ?? 0),
+        net_revenue: Number(data.net_revenue ?? 0),
+        total_cogs: Number(data.estimated_cogs ?? 0),
+        gross_profit: Number(data.gross_profit ?? 0),
+        total_expenses: Number(data.operating_expenses ?? 0),
+        net_profit: Number(data.net_profit ?? 0),
     };
 }

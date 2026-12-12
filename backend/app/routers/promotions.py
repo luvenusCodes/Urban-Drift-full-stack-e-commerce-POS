@@ -1,3 +1,4 @@
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -6,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.dependencies.auth import get_current_user, require_permission
+from app.dependencies.auth import get_current_user
 from app.schemas.promotions import (
     PromotionCreateRequest,
     PromotionResponse,
@@ -23,17 +24,37 @@ from app.services.promotion_service import (
 
 router = APIRouter(prefix="/promotions", tags=["Promotions"])
 
+ALLOWED_PROMO_PERMS = {
+    "promotions:manage",
+    "promotion:manage",
+    "promotions:write",
+    "promotion:write",
+    "promotions:create",
+}
+
+
+def require_promo_manage(
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    perms = set(current_user.get("permissions") or [])
+    roles = set(current_user.get("roles") or [])
+    if "owner" in roles or (perms & ALLOWED_PROMO_PERMS):
+        return current_user
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Missing required permission: promotions:manage",
+    )
+
 
 @router.post(
     "",
     response_model=PromotionResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_permission("promotions:manage"))],
 )
 async def create_new_promotion(
     payload: PromotionCreateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict[str, Any] = Depends(require_promo_manage),
 ):
     if (
         payload.starts_at
@@ -56,7 +77,6 @@ async def get_promotions(
     active_only: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
 ):
-    # Automatically flip any expired active promotions to is_active = FALSE
     await db.execute(
         text("""
             UPDATE promotions
@@ -75,7 +95,7 @@ async def get_promotions(
 @router.patch(
     "/{promotion_id}",
     response_model=PromotionResponse,
-    dependencies=[Depends(require_permission("promotions:manage"))],
+    dependencies=[Depends(require_promo_manage)],
 )
 async def patch_promotion(
     promotion_id: UUID,
@@ -88,7 +108,7 @@ async def patch_promotion(
 @router.delete(
     "/{promotion_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(require_permission("promotions:manage"))],
+    dependencies=[Depends(require_promo_manage)],
 )
 async def delete_promotion(
     promotion_id: UUID,
@@ -126,7 +146,7 @@ async def delete_promotion(
                 UPDATE promotions
                 SET code = :archived_code,
                     is_active = FALSE,
-                    expires_at = NOW(),
+                    expires_at = GREATEST(NOW(), starts_at + INTERVAL '1 second'),
                     updated_at = NOW()
                 WHERE promotion_id = :promotion_id
             """),

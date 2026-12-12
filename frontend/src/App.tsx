@@ -8,12 +8,14 @@ import { ProductDetailPage } from "./pages/storefront/ProductDetailPage";
 import { CartPage } from "./pages/storefront/CartPage";
 import { CheckoutPage } from "./pages/storefront/CheckoutPage";
 import { MyOrdersPage } from "./pages/storefront/MyOrdersPage";
+import { ReturnsPage } from "./pages/storefront/ReturnsPage";
 import { OrdersReturnsPage } from "./pages/admin/OrdersReturnsPage";
 import { InventoryPage } from "./pages/admin/InventoryPage";
 import { PromotionsPage } from "./pages/admin/PromotionsPage";
 import { ExpensesPage } from "./pages/admin/ExpensesPage";
 import { DashboardPnLPage } from "./pages/admin/DashboardPnLPage";
 import { StaffAccountsPage } from "./pages/admin/StaffAccountsPage";
+import { PosCheckoutPage } from "./pages/admin/PosCheckoutPage";
 
 export default function App() {
   return (
@@ -28,6 +30,7 @@ export default function App() {
               element={<ProductDetailPage />}
             />
             <Route path="/cart" element={<CartPage />} />
+            <Route path="/returns" element={<ReturnsPage />} />
             <Route path="/login" element={<LoginPage />} />
 
             {/* Guest & Authenticated Customer Checkout / Order Tracking */}
@@ -40,6 +43,7 @@ export default function App() {
                 path="/admin"
                 element={<Navigate to="/admin/orders" replace />}
               />
+              <Route path="/admin/pos" element={<PosCheckoutPage />} />
               <Route path="/admin/orders" element={<OrdersReturnsPage />} />
               <Route path="/admin/inventory" element={<InventoryPage />} />
               <Route path="/admin/promotions" element={<PromotionsPage />} />

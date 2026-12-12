@@ -10,6 +10,7 @@ import {
     Store,
     Tag,
     Users,
+    ShoppingBag,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 
@@ -24,6 +25,12 @@ export function AdminLayout({ children }: AdminLayoutProps) {
     );
 
     const menuNavItems = [
+        {
+            to: "/admin/pos",
+            label: "POS Checkout",
+            icon: ShoppingBag,
+            visible: true,
+        },
         {
             to: "/admin/pnl",
             label: "Dashboard & P&L",

@@ -8,12 +8,19 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.returns_refunds import (
+    CustomerReturnSubmitRequest,
     RefundCreateRequest,
     RefundResponse,
     ReturnItemResponse,
     ReturnRequestCreate,
     ReturnRequestResponse,
     ReturnReviewUpdate,
+    ReturnWindowAlertResponse,
+)
+from app.services.notifications import (
+    notify_owner_expired_return_attempt,
+    notify_return_decision,
+    notify_return_submitted,
 )
 
 RETURNABLE_ORDER_STATUSES = {
@@ -24,14 +31,394 @@ RETURNABLE_ORDER_STATUSES = {
     "completed",
 }
 
+RETURN_WINDOW_DAYS = 7
+
+
+async def ensure_return_schema(db: AsyncSession) -> None:
+    await db.execute(
+        text("""
+            ALTER TABLE return_requests
+            ADD COLUMN IF NOT EXISTS photo_url TEXT,
+            ADD COLUMN IF NOT EXISTS resolution_type VARCHAR(30) NOT NULL DEFAULT 'refund',
+            ADD COLUMN IF NOT EXISTS customer_contact VARCHAR(120)
+        """)
+    )
+    await db.execute(
+        text("""
+            CREATE TABLE IF NOT EXISTS return_window_alerts (
+                alert_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                order_id UUID NOT NULL REFERENCES orders(order_id) ON DELETE CASCADE,
+                order_number VARCHAR(60) NOT NULL,
+                customer_name VARCHAR(150),
+                customer_contact VARCHAR(120),
+                tag VARCHAR(80) NOT NULL DEFAULT '7-Day Window Exceeded',
+                days_since_purchase INT NOT NULL,
+                message TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+    )
+
+
+def _normalize_digits(raw: str) -> str:
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if digits.startswith("254") and len(digits) == 12:
+        return digits
+    if digits.startswith("0") and len(digits) == 10:
+        return f"254{digits[1:]}"
+    if digits.startswith(("7", "1")) and len(digits) == 9:
+        return f"254{digits}"
+    return digits
+
+
+def _contact_matches(order: dict[str, Any], contact: str | None) -> bool:
+    if not contact or not contact.strip():
+        return True
+    cleaned = contact.strip().lower()
+    order_email = (order.get("customer_email") or "").strip().lower()
+    order_phone = _normalize_digits(order.get("customer_phone") or "")
+    input_phone = _normalize_digits(cleaned)
+    if "@" in cleaned:
+        return bool(order_email and order_email == cleaned)
+    return bool(order_phone and input_phone and order_phone == input_phone)
+
+
+async def _find_order_by_ref(db: AsyncSession, order_ref: str) -> dict[str, Any] | None:
+    ref = order_ref.strip()
+    parsed_uuid: UUID | None = None
+    try:
+        parsed_uuid = UUID(ref)
+    except ValueError:
+        parsed_uuid = None
+
+    if parsed_uuid:
+        res = await db.execute(
+            text("""
+                SELECT order_id, order_number, customer_id, customer_name,
+                       customer_email, customer_phone, status, total_amount, created_at
+                FROM orders
+                WHERE order_id = :order_id
+            """),
+            {"order_id": parsed_uuid},
+        )
+    else:
+        res = await db.execute(
+            text("""
+                SELECT order_id, order_number, customer_id, customer_name,
+                       customer_email, customer_phone, status, total_amount, created_at
+                FROM orders
+                WHERE UPPER(order_number) = UPPER(:order_number)
+            """),
+            {"order_number": ref},
+        )
+    row = res.mappings().first()
+    return dict(row) if row else None
+
+
+def _compute_days_since_purchase(created_at: datetime) -> int:
+    now = datetime.now(timezone.utc)
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    delta = now - created_at
+    return max(0, int(delta.total_seconds() // 86400))
+
+
+async def lookup_order_for_customer_return(
+    db: AsyncSession,
+    order_ref: str,
+    contact: str | None = None,
+) -> dict[str, Any]:
+    await ensure_return_schema(db)
+    order = await _find_order_by_ref(db, order_ref)
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found. Please check your Order ID or Order Number and try again.",
+        )
+
+    if contact and not _contact_matches(order, contact):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The phone number or email entered does not match this order.",
+        )
+
+    if order["status"] not in RETURNABLE_ORDER_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"This order cannot be returned because its status is '{order['status']}' (only paid orders are eligible).",
+        )
+
+    days_elapsed = _compute_days_since_purchase(order["created_at"])
+    if days_elapsed > RETURN_WINDOW_DAYS:
+        cust_name = order.get("customer_name") or "Customer"
+        cust_contact = contact or order.get("customer_phone") or order.get("customer_email") or "N/A"
+        alert_msg = (
+            f"Customer {cust_name} attempted an online return for Order {order['order_number']} "
+            f"{days_elapsed} days after purchase (exceeded 7-day window). Directed to in-shop processing."
+        )
+        await db.execute(
+            text("""
+                INSERT INTO return_window_alerts (
+                    order_id, order_number, customer_name, customer_contact,
+                    tag, days_since_purchase, message
+                )
+                VALUES (
+                    :order_id, :order_number, :customer_name, :customer_contact,
+                    '7-Day Window Exceeded', :days_since_purchase, :message
+                )
+            """),
+            {
+                "order_id": order["order_id"],
+                "order_number": order["order_number"],
+                "customer_name": cust_name,
+                "customer_contact": cust_contact,
+                "days_since_purchase": days_elapsed,
+                "message": alert_msg,
+            },
+        )
+        await db.commit()
+
+        notify_owner_expired_return_attempt(
+            order_number=order["order_number"],
+            customer_name=cust_name,
+            customer_contact=cust_contact,
+            days_since_purchase=days_elapsed,
+        )
+
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The 7-day return window has been exceeded. Only in-shop processing can be done for this order.",
+        )
+
+    oi_res = await db.execute(
+        text("""
+            SELECT oi.order_item_id, oi.variant_id, oi.sku_snapshot,
+                   oi.product_name_snapshot, oi.variant_name_snapshot,
+                   oi.quantity, oi.unit_price,
+                   COALESCE((
+                       SELECT SUM(ri.quantity)
+                       FROM return_items ri
+                       JOIN return_requests rr ON rr.return_id = ri.return_id
+                       WHERE ri.order_item_id = oi.order_item_id
+                         AND rr.status <> 'rejected'
+                   ), 0)::int AS already_returned
+            FROM order_items oi
+            WHERE oi.order_id = :order_id
+        """),
+        {"order_id": order["order_id"]},
+    )
+    items = [dict(r) for r in oi_res.mappings().all()]
+
+    existing_returns = await list_returns_for_order(db, order["order_id"])
+
+    return {
+        "order_id": str(order["order_id"]),
+        "order_number": order["order_number"],
+        "status": order["status"],
+        "customer_name": order.get("customer_name") or "Customer",
+        "total_amount": float(order["total_amount"]),
+        "created_at": order["created_at"].isoformat(),
+        "days_since_purchase": days_elapsed,
+        "days_remaining": max(0, RETURN_WINDOW_DAYS - days_elapsed),
+        "items": items,
+        "existing_returns": [r.model_dump(mode="json") for r in existing_returns],
+    }
+
+
+async def submit_customer_return(
+    db: AsyncSession,
+    payload: CustomerReturnSubmitRequest,
+    actor_id: UUID | None = None,
+) -> ReturnRequestResponse:
+    await ensure_return_schema(db)
+    order = await _find_order_by_ref(db, payload.order_ref)
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found. Please enter a valid Order ID or Order Number.",
+        )
+
+    if payload.contact and not _contact_matches(order, payload.contact):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Contact phone or email does not match this order.",
+        )
+
+    if order["status"] not in RETURNABLE_ORDER_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Order status is '{order['status']}'. Only paid orders can be returned.",
+        )
+
+    days_elapsed = _compute_days_since_purchase(order["created_at"])
+    if days_elapsed > RETURN_WINDOW_DAYS:
+        cust_name = order.get("customer_name") or "Customer"
+        cust_contact = payload.contact or order.get("customer_phone") or order.get("customer_email") or "N/A"
+        alert_msg = (
+            f"Customer {cust_name} submitted a return for Order {order['order_number']} "
+            f"{days_elapsed} days after purchase (exceeded 7-day window). Directed to in-shop processing."
+        )
+        await db.execute(
+            text("""
+                INSERT INTO return_window_alerts (
+                    order_id, order_number, customer_name, customer_contact,
+                    tag, days_since_purchase, message
+                )
+                VALUES (
+                    :order_id, :order_number, :customer_name, :customer_contact,
+                    '7-Day Window Exceeded', :days_since_purchase, :message
+                )
+            """),
+            {
+                "order_id": order["order_id"],
+                "order_number": order["order_number"],
+                "customer_name": cust_name,
+                "customer_contact": cust_contact,
+                "days_since_purchase": days_elapsed,
+                "message": alert_msg,
+            },
+        )
+        await db.commit()
+
+        notify_owner_expired_return_attempt(
+            order_number=order["order_number"],
+            customer_name=cust_name,
+            customer_contact=cust_contact,
+            days_since_purchase=days_elapsed,
+        )
+
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The 7-day return window has been exceeded. Only in-shop processing can be done for this order.",
+        )
+
+    order_id = order["order_id"]
+    oi_res = await db.execute(
+        text("""
+            SELECT order_item_id, sku_snapshot, quantity
+            FROM order_items
+            WHERE order_id = :order_id
+        """),
+        {"order_id": order_id},
+    )
+    order_items_map = {r["order_item_id"]: dict(r) for r in oi_res.mappings().all()}
+
+    prior_res = await db.execute(
+        text("""
+            SELECT ri.order_item_id, COALESCE(SUM(ri.quantity), 0) AS already_returned
+            FROM return_items ri
+            JOIN return_requests rr ON rr.return_id = ri.return_id
+            WHERE rr.order_id = :order_id
+              AND rr.status <> 'rejected'
+            GROUP BY ri.order_item_id
+        """),
+        {"order_id": order_id},
+    )
+    already_returned_map = {
+        r["order_item_id"]: int(r["already_returned"]) for r in prior_res.mappings().all()
+    }
+
+    requested_by_item: dict[UUID, int] = {}
+    for item in payload.items:
+        if item.order_item_id not in order_items_map:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Item {item.order_item_id} does not belong to this order.",
+            )
+        requested_by_item[item.order_item_id] = (
+            requested_by_item.get(item.order_item_id, 0) + item.quantity
+        )
+
+    for oi_id, req_qty in requested_by_item.items():
+        purchased = int(order_items_map[oi_id]["quantity"])
+        returned = already_returned_map.get(oi_id, 0)
+        if returned + req_qty > purchased:
+            sku = order_items_map[oi_id]["sku_snapshot"]
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Return quantity exceeds eligible units for SKU {sku} (purchased {purchased}, already requested/returned {returned}).",
+            )
+
+    full_reason = payload.reason
+    if payload.additional_notes and payload.additional_notes.strip():
+        full_reason = f"{payload.reason} — {payload.additional_notes.strip()}"
+
+    customer_contact = (
+        payload.contact
+        or order.get("customer_phone")
+        or order.get("customer_email")
+        or ""
+    )
+
+    ret_res = await db.execute(
+        text("""
+            INSERT INTO return_requests (
+                order_id, requested_by, status, reason,
+                resolution_type, photo_url, customer_contact
+            )
+            VALUES (
+                :order_id, :requested_by, 'requested', :reason,
+                :resolution_type, :photo_url, :customer_contact
+            )
+            RETURNING return_id
+        """),
+        {
+            "order_id": order_id,
+            "requested_by": actor_id or order.get("customer_id"),
+            "reason": full_reason,
+            "resolution_type": payload.resolution_type,
+            "photo_url": payload.photo_url,
+            "customer_contact": customer_contact,
+        },
+    )
+    return_id = ret_res.scalar_one()
+
+    for item in payload.items:
+        cond = (
+            "damaged"
+            if payload.reason == "Damaged on arrival"
+            else item.item_condition
+        )
+        await db.execute(
+            text("""
+                INSERT INTO return_items (
+                    return_id, order_item_id, quantity, item_condition, restocked
+                )
+                VALUES (
+                    :return_id, :order_item_id, :quantity, :item_condition, FALSE
+                )
+            """),
+            {
+                "return_id": return_id,
+                "order_item_id": item.order_item_id,
+                "quantity": item.quantity,
+                "item_condition": cond,
+            },
+        )
+
+    await db.commit()
+
+    notify_return_submitted(
+        customer_email=order.get("customer_email"),
+        customer_phone=order.get("customer_phone"),
+        order_number=order["order_number"],
+        reason=full_reason,
+        resolution_type=payload.resolution_type,
+    )
+
+    detail = await get_return_detail(db, return_id)
+    assert detail is not None
+    return detail
+
+
 async def _restock_return_items(
-        db: AsyncSession,
-        return_id: UUID,
-        actor_id: UUID,
-        only_item_ids: set[UUID] | None = None,
+    db: AsyncSession,
+    return_id: UUID,
+    actor_id: UUID,
+    only_item_ids: set[UUID] | None = None,
 ) -> None:
     res = await db.execute(
-        text(""" 
+        text("""
             SELECT
                 ri.return_item_id,
                 ri.quantity,
@@ -41,8 +428,8 @@ async def _restock_return_items(
             FROM return_items ri
             JOIN order_items oi ON oi.order_item_id = ri.order_item_id
             WHERE ri.return_id = :return_id
-                AND ri.item_condition = 'sellable'
-                AND ri.restocked = FALSE
+              AND ri.item_condition = 'sellable'
+              AND ri.restocked = FALSE
             FOR UPDATE OF ri
         """),
         {"return_id": return_id},
@@ -52,7 +439,7 @@ async def _restock_return_items(
             continue
 
         batch_res = await db.execute(
-            text(""" 
+            text("""
                 SELECT batch_id, unit_cost
                 FROM inventory_batches
                 WHERE variant_id = :variant_id
@@ -70,16 +457,16 @@ async def _restock_return_items(
             )
 
         await db.execute(
-            text(""" 
+            text("""
                 UPDATE inventory_batches
                 SET remaining_quantity = remaining_quantity + :qty,
-                    updated_at = NOW()
+                    initial_quantity = GREATEST(initial_quantity, remaining_quantity + :qty)
                 WHERE batch_id = :batch_id
             """),
             {"qty": row["quantity"], "batch_id": batch["batch_id"]},
         )
         await db.execute(
-            text(""" 
+            text("""
                 INSERT INTO inventory_movements (
                     variant_id,
                     batch_id,
@@ -114,24 +501,30 @@ async def _restock_return_items(
         )
 
         await db.execute(
-            text(""" 
+            text("""
                 UPDATE return_items
                 SET restocked = TRUE
-                WHERE return_item_id= :return_item_id
+                WHERE return_item_id = :return_item_id
             """),
             {"return_item_id": row["return_item_id"]},
         )
 
+
 async def get_return_detail(db: AsyncSession, return_id: UUID) -> ReturnRequestResponse | None:
+    await ensure_return_schema(db)
     hdr_res = await db.execute(
-        text(""" 
+        text("""
             SELECT
                 rr.return_id,
                 rr.order_id,
                 o.order_number,
                 rr.requested_by,
+                o.customer_name,
+                COALESCE(rr.customer_contact, o.customer_phone, o.customer_email) AS customer_contact,
                 rr.status,
                 rr.reason,
+                COALESCE(rr.resolution_type, 'refund') AS resolution_type,
+                rr.photo_url,
                 rr.resolution_notes,
                 rr.reviewed_by,
                 rr.reviewed_at,
@@ -144,12 +537,12 @@ async def get_return_detail(db: AsyncSession, return_id: UUID) -> ReturnRequestR
         {"return_id": return_id},
     )
     hdr = hdr_res.mappings().first()
-    if not hdr: 
+    if not hdr:
         return None
 
     items_res = await db.execute(
-        text(""" 
-            SELECT 
+        text("""
+            SELECT
                 ri.return_item_id,
                 ri.return_id,
                 ri.order_item_id,
@@ -170,12 +563,32 @@ async def get_return_detail(db: AsyncSession, return_id: UUID) -> ReturnRequestR
     items = [ReturnItemResponse(**dict(r)) for r in items_res.mappings().all()]
     return ReturnRequestResponse(**dict(hdr), items=items)
 
+
+async def list_returns_for_order(db: AsyncSession, order_id: UUID) -> list[ReturnRequestResponse]:
+    res = await db.execute(
+        text("""
+            SELECT return_id
+            FROM return_requests
+            WHERE order_id = :order_id
+            ORDER BY created_at DESC
+        """),
+        {"order_id": order_id},
+    )
+    out: list[ReturnRequestResponse] = []
+    for row in res.mappings().all():
+        d = await get_return_detail(db, row["return_id"])
+        if d:
+            out.append(d)
+    return out
+
+
 async def create_return_request(
-        db: AsyncSession,
-        order_id: UUID,
-        payload: ReturnRequestCreate,
-        actor_id: UUID,
+    db: AsyncSession,
+    order_id: UUID,
+    payload: ReturnRequestCreate,
+    actor_id: UUID,
 ) -> ReturnRequestResponse:
+    await ensure_return_schema(db)
     order_res = await db.execute(
         text("SELECT order_id, order_number, status FROM orders WHERE order_id = :order_id FOR UPDATE"),
         {"order_id": order_id},
@@ -183,14 +596,14 @@ async def create_return_request(
     order = order_res.mappings().first()
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found.")
-    if order ["status"] not in RETURNABLE_ORDER_STATUSES:
+    if order["status"] not in RETURNABLE_ORDER_STATUSES:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Cannot create return for order in status '{order['status']}'.",
         )
 
     oi_res = await db.execute(
-        text(""" 
+        text("""
             SELECT order_item_id, sku_snapshot, quantity
             FROM order_items
             WHERE order_id = :order_id
@@ -205,12 +618,14 @@ async def create_return_request(
             FROM return_items ri
             JOIN return_requests rr ON rr.return_id = ri.return_id
             WHERE rr.order_id = :order_id
-                AND rr.status <> 'rejected'
+              AND rr.status <> 'rejected'
             GROUP BY ri.order_item_id
         """),
         {"order_id": order_id},
     )
-    already_returned_map = {r["order_item_id"]: int(r["already_returned"]) for r in prior_res.mappings().all()}
+    already_returned_map = {
+        r["order_item_id"]: int(r["already_returned"]) for r in prior_res.mappings().all()
+    }
 
     requested_by_item: dict[UUID, int] = {}
     for item in payload.items:
@@ -219,7 +634,9 @@ async def create_return_request(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"order_item_id {item.order_item_id} does not belong to this order.",
             )
-        requested_by_item[item.order_item_id] = requested_by_item.get(item.order_item_id, 0) + item.quantity
+        requested_by_item[item.order_item_id] = (
+            requested_by_item.get(item.order_item_id, 0) + item.quantity
+        )
 
     for oi_id, req_qty in requested_by_item.items():
         purchased = int(order_items_map[oi_id]["quantity"])
@@ -262,7 +679,7 @@ async def create_return_request(
     restock_wanted_ids: set[UUID] = set()
     for item in payload.items:
         ri_res = await db.execute(
-            text(""" 
+            text("""
                 INSERT INTO return_items (
                     return_id, order_item_id, quantity, item_condition, restocked
                 )
@@ -279,7 +696,7 @@ async def create_return_request(
             },
         )
         ri_id = ri_res.scalar_one()
-        if payload.auto_approve and item.item_condition == "sellable" and item. restock:
+        if payload.auto_approve and item.item_condition == "sellable" and item.restock:
             restock_wanted_ids.add(ri_id)
 
     if payload.auto_approve and restock_wanted_ids:
@@ -290,20 +707,22 @@ async def create_return_request(
     assert detail is not None
     return detail
 
+
 async def list_return_requests(
-        db: AsyncSession,
-        status_filter: str | None = None,
-        limit: int = 50,
-        offset: int = 0,
+    db: AsyncSession,
+    status_filter: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
 ) -> list[ReturnRequestResponse]:
+    await ensure_return_schema(db)
     where_sql = ""
-    params: dict[str, Any] = {"limit": limit, "offset":offset}
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
     if status_filter:
         where_sql = "WHERE rr.status = :status"
         params["status"] = status_filter
 
     res = await db.execute(
-        text(f""" 
+        text(f"""
             SELECT rr.return_id
             FROM return_requests rr
             {where_sql}
@@ -319,14 +738,41 @@ async def list_return_requests(
             results.append(detail)
     return results
 
-async def review_return_request(
-        db: AsyncSession,
-        return_id: UUID,
-        payload: ReturnReviewUpdate,
-        reviewer_id: UUID,
-) -> ReturnRequestResponse:
+
+async def list_return_window_alerts(
+    db: AsyncSession,
+    limit: int = 50,
+) -> list[ReturnWindowAlertResponse]:
+    await ensure_return_schema(db)
     res = await db.execute(
-        text("SELECT return_id, status FROM return_requests WHERE return_id = :return_id FOR UPDATE"),
+        text("""
+            SELECT alert_id, order_id, order_number, customer_name,
+                   customer_contact, tag, days_since_purchase, message, created_at
+            FROM return_window_alerts
+            ORDER BY created_at DESC
+            LIMIT :limit
+        """),
+        {"limit": limit},
+    )
+    return [ReturnWindowAlertResponse(**dict(r)) for r in res.mappings().all()]
+
+
+async def review_return_request(
+    db: AsyncSession,
+    return_id: UUID,
+    payload: ReturnReviewUpdate,
+    reviewer_id: UUID,
+) -> ReturnRequestResponse:
+    await ensure_return_schema(db)
+    res = await db.execute(
+        text("""
+            SELECT rr.return_id, rr.order_id, rr.status,
+                   o.order_number, o.customer_email, o.customer_phone
+            FROM return_requests rr
+            JOIN orders o ON o.order_id = rr.order_id
+            WHERE rr.return_id = :return_id
+            FOR UPDATE OF rr
+        """),
         {"return_id": return_id},
     )
     existing = res.mappings().first()
@@ -338,8 +784,16 @@ async def review_return_request(
             detail="A rejected return request cannot be reopened.",
         )
 
+    if payload.status == "rejected" and (
+        not payload.resolution_notes or not payload.resolution_notes.strip()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A rejection reason is required when rejecting a return request.",
+        )
+
     await db.execute(
-        text(""" 
+        text("""
             UPDATE return_requests
             SET status = :status,
                 resolution_notes = COALESCE(:resolution_notes, resolution_notes),
@@ -351,8 +805,8 @@ async def review_return_request(
         {
             "return_id": return_id,
             "status": payload.status,
-            "resolution_notes": payload.resolution_notes,
-            "reviwed_by": reviewer_id,
+            "resolution_notes": payload.resolution_notes.strip() if payload.resolution_notes else None,
+            "reviewed_by": reviewer_id,
         },
     )
 
@@ -360,15 +814,25 @@ async def review_return_request(
         await _restock_return_items(db, return_id, reviewer_id)
 
     await db.commit()
+
+    notify_return_decision(
+        customer_email=existing.get("customer_email"),
+        customer_phone=existing.get("customer_phone"),
+        order_number=existing["order_number"],
+        status=payload.status,
+        rejection_reason=payload.resolution_notes.strip() if payload.resolution_notes else None,
+    )
+
     detail = await get_return_detail(db, return_id)
     assert detail is not None
     return detail
 
+
 async def record_order_refund(
-        db: AsyncSession,
-        order_id: UUID,
-        payload: RefundCreateRequest,
-        processed_by: UUID,
+    db: AsyncSession,
+    order_id: UUID,
+    payload: RefundCreateRequest,
+    processed_by: UUID,
 ) -> RefundResponse:
     order_res = await db.execute(
         text("SELECT order_id, total_amount, status FROM orders WHERE order_id = :order_id FOR UPDATE"),
@@ -378,10 +842,9 @@ async def record_order_refund(
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found.")
 
-    # Resolve or validate payment_id (NOT NULL FK on refunds)
     if payload.payment_id is not None:
         pay_res = await db.execute(
-            text(""" 
+            text("""
                 SELECT payment_id, amount, status
                 FROM payments
                 WHERE payment_id = :payment_id AND order_id = :order_id
@@ -397,10 +860,10 @@ async def record_order_refund(
         target_payment_id = payment["payment_id"]
     else:
         pay_res = await db.execute(
-            text(""" 
+            text("""
                 SELECT payment_id
                 FROM payments
-                WHERE order_id = :order_id AND status  = 'completed'
+                WHERE order_id = :order_id AND status = 'completed'
                 ORDER BY paid_at DESC NULLS LAST, created_at DESC
                 LIMIT 1
             """),
@@ -425,7 +888,7 @@ async def record_order_refund(
             )
 
     totals_res = await db.execute(
-        text(""" 
+        text("""
             SELECT
                 (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE order_id = :order_id AND status = 'completed') AS total_paid,
                 (SELECT COALESCE(SUM(amount), 0) FROM refunds WHERE order_id = :order_id) AS total_refunded
@@ -443,7 +906,7 @@ async def record_order_refund(
         )
 
     ref_res = await db.execute(
-        text(""" 
+        text("""
             INSERT INTO refunds (
                 order_id, payment_id, return_id, amount,
                 refund_method, external_reference, reason, processed_by
@@ -453,7 +916,7 @@ async def record_order_refund(
                 :refund_method, :external_reference, :reason, :processed_by
             )
             RETURNING refund_id, order_id, payment_id, return_id, amount,
-                        refund_method, external_reference, reason, processed_by, refunded_at
+                      refund_method, external_reference, reason, processed_by, refunded_at
         """),
         {
             "order_id": order_id,
@@ -477,7 +940,7 @@ async def record_order_refund(
 
     if payload.return_id is not None:
         await db.execute(
-            text(""" 
+            text("""
                 UPDATE return_requests
                 SET status = 'completed',
                     reviewed_by = COALESCE(reviewed_by, :actor_id),
