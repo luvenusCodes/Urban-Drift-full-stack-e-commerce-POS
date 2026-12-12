@@ -14,7 +14,7 @@ class PromotionCreate(BaseModel):
     discount_type: DiscountType
     discount_value: int = Field(..., gt=0)
     min_order_amount: int = Field(default=0, ge=0)
-    max_uses_total: int | None = Field(default=None, gt=0)
+    max_uses_total: int = Field(..., gt=0)
     max_uses_per_user: int | None = Field(default=None, gt=0)
     starts_at: datetime | None = None
     expires_at: datetime | None = None

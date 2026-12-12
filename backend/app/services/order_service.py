@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_FLOOR
+import re
 import secrets
 from typing import Any
 from uuid import UUID
@@ -406,7 +407,7 @@ async def get_order_detail(db: AsyncSession, order_id: UUID) -> OrderResponse | 
                    unit_price_snapshot, line_total
             FROM order_items
             WHERE order_id = :order_id
-            ORDER BY created_at ASC
+            ORDER BY order_item_id ASC
         """),
         {"order_id": order_id},
     )
@@ -474,6 +475,38 @@ async def record_order_payment(
     if not order_row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found.")
 
+    cleaned_ref = (payload.external_reference or "").strip().upper() or None
+
+    if payload.payment_method == "mpesa_till":
+        if not cleaned_ref:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="M-Pesa Till transaction code is compulsory.",
+            )
+        if not re.fullmatch(r"[A-Z0-9]{10}", cleaned_ref):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid M-Pesa transaction code format. Enter the exact 10-character Safaricom code (e.g., SL89K2M1P0).",
+            )
+
+        dup_res = await db.execute(
+            text("""
+                SELECT p.payment_id, o.order_number
+                FROM payments p
+                JOIN orders o ON o.order_id = p.order_id
+                WHERE UPPER(TRIM(p.external_reference)) = :ref
+                  AND p.status IN ('completed', 'pending')
+                LIMIT 1
+            """),
+            {"ref": cleaned_ref},
+        )
+        dup = dup_res.mappings().first()
+        if dup:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Duplicate M-Pesa code '{cleaned_ref}' — already used on order {dup['order_number']}.",
+            )
+
     paid_at = datetime.now(timezone.utc) if payload.status == "completed" else None
     pay_res = await db.execute(
         text("""
@@ -493,7 +526,7 @@ async def record_order_payment(
             "payment_method": payload.payment_method,
             "amount": Decimal(payload.amount),
             "status": payload.status,
-            "external_reference": payload.external_reference,
+            "external_reference": cleaned_ref,
             "recorded_by": recorded_by,
             "paid_at": paid_at,
         },

@@ -129,7 +129,17 @@ async def delete_promotion(
             detail="Promotion not found.",
         )
 
-    try:
+    usage_res = await db.execute(
+        text("""
+            SELECT COUNT(*)
+            FROM order_promotions
+            WHERE promotion_id = :promotion_id
+        """),
+        {"promotion_id": promotion_id},
+    )
+    has_redemptions = int(usage_res.scalar_one() or 0) > 0
+
+    if not has_redemptions:
         await db.execute(
             text("""
                 DELETE FROM promotions
@@ -138,15 +148,14 @@ async def delete_promotion(
             {"promotion_id": promotion_id},
         )
         await db.commit()
-    except IntegrityError:
-        await db.rollback()
+    else:
         archived_code = f"ARCHIVED_{str(row['code'])[:18]}_{str(promotion_id)[:6]}"
         await db.execute(
             text("""
                 UPDATE promotions
                 SET code = :archived_code,
                     is_active = FALSE,
-                    expires_at = GREATEST(NOW(), starts_at + INTERVAL '1 second'),
+                    expires_at = GREATEST(NOW() + INTERVAL '1 second', starts_at + INTERVAL '1 second'),
                     updated_at = NOW()
                 WHERE promotion_id = :promotion_id
             """),

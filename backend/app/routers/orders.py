@@ -162,27 +162,37 @@ async def list_my_orders(
     db: AsyncSession = Depends(get_db),
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[OrderResponse]:
-    email = current_user.get("email")
+    email = (current_user.get("email") or "").strip().lower()
     user_id = current_user["user_id"]
 
-    sql = """
-        SELECT order_id
-        FROM orders
-        WHERE (
-            (:email IS NOT NULL AND LOWER(customer_email) = LOWER(:email))
-            OR created_by = :user_id
-        )
-        ORDER BY placed_at DESC
-        LIMIT :limit
-    """
-    res = await db.execute(
-        text(sql),
-        {
+    if email:
+        sql = """
+            SELECT order_id
+            FROM orders
+            WHERE LOWER(customer_email) = :email
+               OR created_by = :user_id
+            ORDER BY placed_at DESC
+            LIMIT :limit
+        """
+        params: dict[str, Any] = {
             "email": email,
             "user_id": user_id,
             "limit": min(max(limit, 1), 200),
-        },
-    )
+        }
+    else:
+        sql = """
+            SELECT order_id
+            FROM orders
+            WHERE created_by = :user_id
+            ORDER BY placed_at DESC
+            LIMIT :limit
+        """
+        params = {
+            "user_id": user_id,
+            "limit": min(max(limit, 1), 200),
+        }
+
+    res = await db.execute(text(sql), params)
     orders: list[OrderResponse] = []
     for row in res.mappings().all():
         detail = await get_order_detail(db, row["order_id"])

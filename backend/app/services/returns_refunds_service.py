@@ -94,8 +94,8 @@ async def _find_order_by_ref(db: AsyncSession, order_ref: str) -> dict[str, Any]
     if parsed_uuid:
         res = await db.execute(
             text("""
-                SELECT order_id, order_number, customer_id, customer_name,
-                       customer_email, customer_phone, status, total_amount, created_at
+                SELECT order_id, order_number, created_by, customer_name,
+                       customer_email, customer_phone, status, total_amount, placed_at AS created_at
                 FROM orders
                 WHERE order_id = :order_id
             """),
@@ -104,8 +104,8 @@ async def _find_order_by_ref(db: AsyncSession, order_ref: str) -> dict[str, Any]
     else:
         res = await db.execute(
             text("""
-                SELECT order_id, order_number, customer_id, customer_name,
-                       customer_email, customer_phone, status, total_amount, created_at
+                SELECT order_id, order_number, created_by, customer_name,
+                       customer_email, customer_phone, status, total_amount, placed_at AS created_at
                 FROM orders
                 WHERE UPPER(order_number) = UPPER(:order_number)
             """),
@@ -194,7 +194,7 @@ async def lookup_order_for_customer_return(
         text("""
             SELECT oi.order_item_id, oi.variant_id, oi.sku_snapshot,
                    oi.product_name_snapshot, oi.variant_name_snapshot,
-                   oi.quantity, oi.unit_price,
+                   oi.quantity, oi.unit_price_snapshot AS unit_price,
                    COALESCE((
                        SELECT SUM(ri.quantity)
                        FROM return_items ri
@@ -270,12 +270,12 @@ async def submit_customer_return(
                 )
             """),
             {
-                "order_id": order["order_id"],
-                "order_number": order["order_number"],
-                "customer_name": cust_name,
-                "customer_contact": cust_contact,
-                "days_since_purchase": days_elapsed,
-                "message": alert_msg,
+            "order_id": order_id,
+            "requested_by": actor_id or order.get("created_by"),
+            "reason": full_reason,
+            "resolution_type": payload.resolution_type,
+            "photo_url": payload.photo_url,
+            "customer_contact": customer_contact,
             },
         )
         await db.commit()

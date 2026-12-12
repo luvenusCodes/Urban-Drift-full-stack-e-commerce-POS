@@ -36,7 +36,7 @@ export function PromotionsPage() {
     >("percentage");
     const [discountValue, setDiscountValue] = useState("10");
     const [minOrderAmount, setMinOrderAmount] = useState("0");
-    const [maxUses, setMaxUses] = useState("");
+    const [maxUses, setMaxUses] = useState("50");
     const [startsAt, setStartsAt] = useState(() =>
         toLocalDateTimeInput(new Date())
     );
@@ -77,6 +77,12 @@ export function PromotionsPage() {
             return;
         }
 
+        const parsedMaxUses = Math.round(Number(maxUses));
+        if (!Number.isFinite(parsedMaxUses) || parsedMaxUses < 1) {
+            setError("Max uses is required and must be at least 1.");
+            return;
+        }
+
         setCreating(true);
         setError(null);
         setFeedback(null);
@@ -87,7 +93,7 @@ export function PromotionsPage() {
                 discount_type: discountType,
                 discount_value: Math.round(Number(discountValue)),
                 min_order_amount: Math.round(Number(minOrderAmount || 0)),
-                max_uses_total: maxUses ? Number(maxUses) : null,
+                max_uses_total: parsedMaxUses,
                 starts_at: startsAt ? new Date(startsAt).toISOString() : null,
                 expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
                 is_active: true,
@@ -95,7 +101,7 @@ export function PromotionsPage() {
             setPromotions((prev) => [created, ...prev]);
             setCode("");
             setDescription("");
-            setMaxUses("");
+            setMaxUses("50");
             setFeedback(`Promo code ${created.code} created and scheduled.`);
         } catch (err) {
             setError(
@@ -191,7 +197,7 @@ export function PromotionsPage() {
                     <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
                         <div className="lg:col-span-1">
                             <label className="block text-xs font-medium text-zinc-600">
-                                Code
+                                Code *
                             </label>
                             <input
                                 type="text"
@@ -236,7 +242,7 @@ export function PromotionsPage() {
 
                         <div>
                             <label className="block text-xs font-medium text-zinc-600">
-                                Value
+                                Value *
                             </label>
                             <input
                                 type="number"
@@ -292,14 +298,16 @@ export function PromotionsPage() {
 
                         <div>
                             <label className="block text-xs font-medium text-zinc-600">
-                                Max Uses (Optional)
+                                Max Uses *
                             </label>
                             <input
                                 type="number"
+                                required
                                 min={1}
+                                step={1}
                                 value={maxUses}
                                 onChange={(e) => setMaxUses(e.target.value)}
-                                placeholder="Unlimited"
+                                placeholder="e.g. 50"
                                 className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
                             />
                         </div>
@@ -351,6 +359,8 @@ export function PromotionsPage() {
                                 promotions.map((promo) => {
                                     const expired = isPromotionExpired(promo);
                                     const effectivelyActive = promo.is_active && !expired;
+                                    const usageCap =
+                                        promo.max_uses ?? null;
 
                                     return (
                                         <tr
@@ -413,7 +423,7 @@ export function PromotionsPage() {
                                             </td>
                                             <td className="px-5 py-3.5 text-xs text-zinc-600">
                                                 {promo.current_uses}
-                                                {promo.max_uses ? ` / ${promo.max_uses}` : " uses"}
+                                                {usageCap ? ` / ${usageCap}` : " uses"}
                                             </td>
                                             <td className="px-5 py-3.5 text-right">
                                                 <div className="inline-flex items-center gap-2">
@@ -421,10 +431,10 @@ export function PromotionsPage() {
                                                         type="button"
                                                         onClick={() => handleToggleActive(promo)}
                                                         className={`rounded-full px-3 py-1 text-xs font-bold transition ${expired
-                                                                ? "bg-red-50 text-red-700"
-                                                                : effectivelyActive
-                                                                    ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
-                                                                    : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
+                                                            ? "bg-red-50 text-red-700"
+                                                            : effectivelyActive
+                                                                ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
+                                                                : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
                                                             }`}
                                                     >
                                                         {expired

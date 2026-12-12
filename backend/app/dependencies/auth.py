@@ -12,6 +12,29 @@ from app.services.auth_service import get_user_with_rbac
 bearer_scheme = HTTPBearer(auto_error=True)
 optional_bearer_scheme = HTTPBearer(auto_error=False)
 
+STAFF_RESTRICTED_PREFIXES = (
+    "catalog:",
+    "catalogue:",
+    "products:",
+    "inventory:",
+    "promotions:",
+    "promotion:",
+    "expenses:",
+    "expense:",
+)
+
+
+def _apply_role_restrictions(user: dict[str, Any]) -> dict[str, Any]:
+    roles = {str(r).lower() for r in (user.get("roles") or [])}
+    if "owner" not in roles and "staff" in roles:
+        filtered_perms = [
+            p
+            for p in (user.get("permissions") or [])
+            if not any(str(p).lower().startswith(prefix) for prefix in STAFF_RESTRICTED_PREFIXES)
+        ]
+        user = {**user, "permissions": filtered_perms}
+    return user
+
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
@@ -40,7 +63,7 @@ async def get_current_user(
     if not user:
         raise credentials_exception
 
-    return user
+    return _apply_role_restrictions(user)
 
 
 async def get_optional_current_user(
@@ -58,7 +81,8 @@ async def get_optional_current_user(
         user_id_str: str | None = payload.get("sub")
         if not user_id_str:
             return None
-        return await get_user_with_rbac(db, UUID(user_id_str))
+        user = await get_user_with_rbac(db, UUID(user_id_str))
+        return _apply_role_restrictions(user) if user else None
     except (jwt.PyJWTError, ValueError):
         return None
 

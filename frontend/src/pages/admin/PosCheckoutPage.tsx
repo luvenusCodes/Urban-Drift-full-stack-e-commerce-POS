@@ -7,9 +7,9 @@ import {
     Minus,
     Plus,
     Search,
+    ShieldCheck,
     ShoppingBag,
     Smartphone,
-    Tag,
     Trash2,
 } from "lucide-react";
 import {
@@ -42,6 +42,8 @@ interface PosCartLine {
     quantity: number;
 }
 
+const MPESA_CODE_REGEX = /^[A-Z0-9]{10}$/;
+
 export function PosCheckoutPage() {
     const [products, setProducts] = useState<Product[]>([]);
     const [loadingCatalog, setLoadingCatalog] = useState(true);
@@ -54,11 +56,13 @@ export function PosCheckoutPage() {
     const [manualDiscount, setManualDiscount] = useState("0");
 
     const [promoInput, setPromoInput] = useState("");
-    const [appliedPromo, setAppliedPromo] = useState<PromotionValidateResponse | null>(null);
+    const [appliedPromo, setAppliedPromo] =
+        useState<PromotionValidateResponse | null>(null);
     const [promoLoading, setPromoLoading] = useState(false);
 
     const [paymentMethod, setPaymentMethod] = useState<PosPaymentMethod>("cash");
     const [externalRef, setExternalRef] = useState("");
+    const [tillVerified, setTillVerified] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [completedOrder, setCompletedOrder] = useState<{
@@ -184,7 +188,11 @@ export function PosCheckoutPage() {
 
     async function handleApplyPromo() {
         const code = promoInput.trim().toUpperCase();
-        if (!code || subtotal <= 0) return;
+        if (!code) return;
+        if (subtotal <= 0) {
+            setError("Add at least one item to the basket before applying a promo code.");
+            return;
+        }
         setPromoLoading(true);
         setError(null);
         try {
@@ -213,6 +221,7 @@ export function PosCheckoutPage() {
         const normalizedPhone = customerPhone.trim()
             ? normalizeKenyanPhone(customerPhone)
             : "254700000000";
+        const cleanedCode = externalRef.trim().toUpperCase();
 
         if (
             paymentMethod === "mpesa_stk" &&
@@ -222,6 +231,25 @@ export function PosCheckoutPage() {
                 "Enter a valid Safaricom M-Pesa phone number (e.g., 0712345678) for STK Push."
             );
             return;
+        }
+
+        if (paymentMethod === "mpesa_till") {
+            if (!cleanedCode) {
+                setError("M-Pesa Till transaction code is required.");
+                return;
+            }
+            if (!MPESA_CODE_REGEX.test(cleanedCode)) {
+                setError(
+                    "Invalid M-Pesa code format. Enter the exact 10-character alphanumeric Safaricom code (e.g., SL89K2M1P0)."
+                );
+                return;
+            }
+            if (!tillVerified) {
+                setError(
+                    "Please confirm that you have verified the M-Pesa Till payment message on the business phone."
+                );
+                return;
+            }
         }
 
         setSubmitting(true);
@@ -258,20 +286,21 @@ export function PosCheckoutPage() {
                 await recordManualOrderPayment(order.order_id, {
                     payment_method: paymentMethod,
                     amount: backendTotal,
-                    external_reference: externalRef,
+                    external_reference: cleanedCode || undefined,
                 });
             }
 
             setCompletedOrder({
                 order,
                 method: paymentMethod,
-                reference: externalRef.trim() || undefined,
+                reference: cleanedCode || undefined,
             });
             setCart([]);
             setManualDiscount("0");
             setPromoInput("");
             setAppliedPromo(null);
             setExternalRef("");
+            setTillVerified(false);
             setCustomerName("Walk-in Customer");
             setCustomerPhone("");
             setCustomerEmail("");
@@ -318,8 +347,8 @@ export function PosCheckoutPage() {
                                         : `Settled via ${completedOrder.method
                                             .replace("_", " ")
                                             .toUpperCase()}${completedOrder.reference
-                                                ? ` (Ref: ${completedOrder.reference})`
-                                                : ""
+                                            ? ` (Ref: ${completedOrder.reference})`
+                                            : ""
                                         } · FIFO inventory deducted.`}
                                 </p>
                             </div>
@@ -376,8 +405,8 @@ export function PosCheckoutPage() {
                                             disabled={stock <= 0}
                                             onClick={() => handleAddToCart(product, variant)}
                                             className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition ${stock <= 0
-                                                ? "cursor-not-allowed border-zinc-200/60 bg-zinc-50 opacity-55"
-                                                : "border-zinc-200/80 bg-white shadow-2xs hover:border-[#3B5BFD]"
+                                                    ? "cursor-not-allowed border-zinc-200/60 bg-zinc-50 opacity-55"
+                                                    : "border-zinc-200/80 bg-white shadow-2xs hover:border-[#3B5BFD]"
                                                 }`}
                                         >
                                             <div>
@@ -387,10 +416,10 @@ export function PosCheckoutPage() {
                                                     </span>
                                                     <span
                                                         className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${stock <= 0
-                                                            ? "bg-red-100 text-red-700"
-                                                            : stock <= 3
-                                                                ? "bg-amber-100 text-amber-800"
-                                                                : "bg-emerald-100 text-emerald-700"
+                                                                ? "bg-red-100 text-red-700"
+                                                                : stock <= 3
+                                                                    ? "bg-amber-100 text-amber-800"
+                                                                    : "bg-emerald-100 text-emerald-700"
                                                             }`}
                                                     >
                                                         {stock <= 0
@@ -544,9 +573,10 @@ export function PosCheckoutPage() {
                                             <input
                                                 type="text"
                                                 value={promoInput}
-                                                onChange={(e) =>
-                                                    setPromoInput(e.target.value.toUpperCase())
-                                                }
+                                                onChange={(e) => {
+                                                    setPromoInput(e.target.value.toUpperCase());
+                                                    if (appliedPromo) setAppliedPromo(null);
+                                                }}
                                                 placeholder="CODE"
                                                 className="w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-2.5 py-1.5 font-mono text-xs uppercase text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
                                             />
@@ -554,11 +584,17 @@ export function PosCheckoutPage() {
                                                 type="button"
                                                 disabled={promoLoading || !promoInput.trim()}
                                                 onClick={handleApplyPromo}
-                                                className="rounded-xl border border-zinc-200 px-2.5 py-1.5 text-[11px] font-bold text-zinc-700 hover:bg-zinc-100 disabled:opacity-40"
+                                                className="shrink-0 rounded-xl bg-zinc-900 px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-zinc-800 disabled:opacity-40"
                                             >
-                                                <Tag className="h-3.5 w-3.5" />
+                                                {promoLoading ? "..." : "Apply"}
                                             </button>
                                         </div>
+                                        {appliedPromo?.valid && (
+                                            <p className="mt-1 text-[11px] font-semibold text-emerald-700">
+                                                Applied {appliedPromo.code} (−
+                                                {formatKES(promoDiscount)})
+                                            </p>
+                                        )}
                                     </div>
 
                                     <div>
@@ -606,12 +642,13 @@ export function PosCheckoutPage() {
                                             <button
                                                 key={opt.id}
                                                 type="button"
-                                                onClick={() =>
-                                                    setPaymentMethod(opt.id as PosPaymentMethod)
-                                                }
+                                                onClick={() => {
+                                                    setPaymentMethod(opt.id as PosPaymentMethod);
+                                                    setTillVerified(false);
+                                                }}
                                                 className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${paymentMethod === opt.id
-                                                    ? "border-[#3B5BFD] bg-[#3B5BFD] text-white"
-                                                    : "border-zinc-200 bg-[#F4F5F9] text-zinc-700 hover:bg-zinc-100"
+                                                        ? "border-[#3B5BFD] bg-[#3B5BFD] text-white"
+                                                        : "border-zinc-200 bg-[#F4F5F9] text-zinc-700 hover:bg-zinc-100"
                                                     }`}
                                             >
                                                 <Icon className="h-3.5 w-3.5" />
@@ -621,23 +658,69 @@ export function PosCheckoutPage() {
                                     })}
                                 </div>
 
-                                {paymentMethod !== "cash" &&
-                                    paymentMethod !== "mpesa_stk" && (
-                                        <div className="mt-3">
-                                            <label className="block text-[11px] font-semibold text-zinc-600">
-                                                M-Pesa / Bank Receipt Code (Optional)
+                                {paymentMethod === "mpesa_till" && (
+                                    <div className="mt-3 space-y-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+                                        <div>
+                                            <label className="block text-[11px] font-bold text-zinc-800">
+                                                M-Pesa Till Transaction Code *
                                             </label>
                                             <input
                                                 type="text"
+                                                required
+                                                maxLength={10}
                                                 value={externalRef}
                                                 onChange={(e) =>
-                                                    setExternalRef(e.target.value.toUpperCase())
+                                                    setExternalRef(
+                                                        e.target.value
+                                                            .replace(/[^a-zA-Z0-9]/g, "")
+                                                            .toUpperCase()
+                                                    )
                                                 }
-                                                placeholder="e.g., SL89K2M1P0"
-                                                className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 font-mono text-xs uppercase text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
+                                                placeholder="e.g., SL89K2M1P0 (10 chars)"
+                                                className="mt-1 w-full rounded-xl border border-zinc-300 bg-white px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wider text-zinc-950 focus:border-[#3B5BFD] focus:outline-none"
                                             />
+                                            <p className="mt-1 text-[10px] text-zinc-500">
+                                                System verifies format (10 alphanumeric chars) &amp;
+                                                blocks duplicate/reused M-Pesa codes.
+                                            </p>
                                         </div>
-                                    )}
+
+                                        <label className="flex cursor-pointer items-start gap-2 text-[11px] font-semibold text-zinc-800">
+                                            <input
+                                                type="checkbox"
+                                                required
+                                                checked={tillVerified}
+                                                onChange={(e) =>
+                                                    setTillVerified(e.target.checked)
+                                                }
+                                                className="mt-0.5 h-3.5 w-3.5 rounded border-zinc-300 accent-[#3B5BFD]"
+                                            />
+                                            <span className="inline-flex items-center gap-1">
+                                                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                                                I confirm the M-Pesa Till message for{" "}
+                                                <strong>{formatKES(totalPayable)}</strong> was
+                                                received on the shop phone.
+                                            </span>
+                                        </label>
+                                    </div>
+                                )}
+
+                                {paymentMethod === "bank_transfer" && (
+                                    <div className="mt-3">
+                                        <label className="block text-[11px] font-semibold text-zinc-600">
+                                            Bank / Card Reference Code (Optional)
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={externalRef}
+                                            onChange={(e) =>
+                                                setExternalRef(e.target.value.toUpperCase())
+                                            }
+                                            placeholder="e.g., TXN982341"
+                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 font-mono text-xs uppercase text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
+                                        />
+                                    </div>
+                                )}
                             </div>
 
                             {/* Totals & Submit */}

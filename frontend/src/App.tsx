@@ -37,24 +37,20 @@ export default function App() {
             <Route path="/checkout" element={<CheckoutPage />} />
             <Route path="/orders" element={<MyOrdersPage />} />
 
-            {/* Staff & Admin Operations Routes */}
+            {/* Staff & Owner Shared Operations Routes */}
             <Route element={<ProtectedRoute requireStaff />}>
               <Route
                 path="/admin"
-                element={<Navigate to="/admin/orders" replace />}
+                element={<Navigate to="/admin/pos" replace />}
               />
               <Route path="/admin/pos" element={<PosCheckoutPage />} />
               <Route path="/admin/orders" element={<OrdersReturnsPage />} />
-              <Route path="/admin/inventory" element={<InventoryPage />} />
-              <Route path="/admin/promotions" element={<PromotionsPage />} />
-              <Route path="/admin/expenses" element={<ExpensesPage />} />
 
-              {/* Financial Reporting & Owner-Only Routes */}
-              <Route
-                element={
-                  <ProtectedRoute requiredPermission="report:financial" />
-                }
-              >
+              {/* Owner-Only Routes */}
+              <Route element={<ProtectedRoute requireOwner />}>
+                <Route path="/admin/inventory" element={<InventoryPage />} />
+                <Route path="/admin/promotions" element={<PromotionsPage />} />
+                <Route path="/admin/expenses" element={<ExpensesPage />} />
                 <Route path="/admin/pnl" element={<DashboardPnLPage />} />
                 <Route path="/admin/staff" element={<StaffAccountsPage />} />
               </Route>
