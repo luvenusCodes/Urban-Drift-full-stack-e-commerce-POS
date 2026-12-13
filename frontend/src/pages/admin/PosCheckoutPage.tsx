@@ -5,12 +5,14 @@ import {
     Building2,
     CheckCircle2,
     Minus,
+    Package,
     Plus,
     Search,
     ShieldCheck,
     ShoppingBag,
     Smartphone,
     Trash2,
+    X,
 } from "lucide-react";
 import {
     fetchAdminProducts,
@@ -42,12 +44,26 @@ interface PosCartLine {
     quantity: number;
 }
 
+interface ProductGroup {
+    product: Product;
+    activeVariants: ProductVariant[];
+    totalStock: number;
+    minPrice: number;
+    maxPrice: number;
+}
+
 const MPESA_CODE_REGEX = /^[A-Z0-9]{10}$/;
 
 export function PosCheckoutPage() {
     const [products, setProducts] = useState<Product[]>([]);
     const [loadingCatalog, setLoadingCatalog] = useState(true);
     const [searchQuery, setSearchQuery] = useState("");
+
+    // Variant Picker Modal state
+    const [pickerProduct, setPickerProduct] = useState<Product | null>(null);
+    const [selectedVariantId, setSelectedVariantId] = useState<string>("");
+    const [pickerQty, setPickerQty] = useState<number>(1);
+    const [pickerError, setPickerError] = useState<string | null>(null);
 
     const [cart, setCart] = useState<PosCartLine[]>([]);
     const [customerName, setCustomerName] = useState("Walk-in Customer");
@@ -90,33 +106,98 @@ export function PosCheckoutPage() {
         loadCatalog();
     }, []);
 
-    const sellableVariants = useMemo(() => {
+    const groupedProducts = useMemo<ProductGroup[]>(() => {
         const q = searchQuery.trim().toLowerCase();
-        const rows: { product: Product; variant: ProductVariant }[] = [];
+        const groups: ProductGroup[] = [];
+
         for (const p of products) {
-            for (const v of p.variants ?? []) {
-                if (!v.is_active) continue;
-                if (
-                    !q ||
-                    p.name.toLowerCase().includes(q) ||
-                    v.variant_name.toLowerCase().includes(q) ||
-                    v.sku.toLowerCase().includes(q) ||
-                    (v.barcode && v.barcode.toLowerCase().includes(q))
-                ) {
-                    rows.push({ product: p, variant: v });
-                }
-            }
+            const activeVariants = (p.variants ?? []).filter((v) => v.is_active);
+            if (activeVariants.length === 0) continue;
+
+            const matchesQuery =
+                !q ||
+                p.name.toLowerCase().includes(q) ||
+                (p.category_name && p.category_name.toLowerCase().includes(q)) ||
+                activeVariants.some(
+                    (v) =>
+                        v.variant_name.toLowerCase().includes(q) ||
+                        v.sku.toLowerCase().includes(q) ||
+                        (v.size && v.size.toLowerCase().includes(q)) ||
+                        (v.barcode && v.barcode.toLowerCase().includes(q))
+                );
+
+            if (!matchesQuery) continue;
+
+            const totalStock = activeVariants.reduce(
+                (sum, v) => sum + Math.max(0, Number(v.available_stock ?? 0)),
+                0
+            );
+            const prices = activeVariants.map((v) =>
+                Math.round(Number(v.effective_price ?? p.base_price ?? 0))
+            );
+
+            groups.push({
+                product: p,
+                activeVariants,
+                totalStock,
+                minPrice: Math.min(...prices),
+                maxPrice: Math.max(...prices),
+            });
         }
-        return rows;
+
+        return groups;
     }, [products, searchQuery]);
 
-    function handleAddToCart(product: Product, variant: ProductVariant) {
+    function openVariantPicker(group: ProductGroup) {
+        setError(null);
+        setCompletedOrder(null);
+        setPickerError(null);
+
+        if (group.totalStock <= 0) {
+            setError(`${group.product.name} is currently out of stock.`);
+            return;
+        }
+
+        // Pre-select the first variant that still has available stock not yet maxed out in cart
+        const firstAvailable =
+            group.activeVariants.find((v) => {
+                const inCart =
+                    cart.find((c) => c.variant_id === v.variant_id)?.quantity ?? 0;
+                return Number(v.available_stock ?? 0) - inCart > 0;
+            }) ?? group.activeVariants[0];
+
+        setPickerProduct(group.product);
+        setSelectedVariantId(firstAvailable.variant_id);
+        setPickerQty(1);
+    }
+
+    function closeVariantPicker() {
+        setPickerProduct(null);
+        setSelectedVariantId("");
+        setPickerQty(1);
+        setPickerError(null);
+    }
+
+    function handleAddToCart(
+        product: Product,
+        variant: ProductVariant,
+        qtyToAdd = 1
+    ): boolean {
         setError(null);
         setCompletedOrder(null);
         const maxStock = Number(variant.available_stock ?? 0);
         if (maxStock <= 0) {
-            setError(`${product.name} (${variant.sku}) is out of stock.`);
-            return;
+            setPickerError(`${product.name} (${variant.sku}) is out of stock.`);
+            return false;
+        }
+
+        const existingQty =
+            cart.find((l) => l.variant_id === variant.variant_id)?.quantity ?? 0;
+        if (existingQty + qtyToAdd > maxStock) {
+            setPickerError(
+                `Only ${maxStock} unit(s) available for ${variant.variant_name || variant.sku} (${existingQty} already in basket).`
+            );
+            return false;
         }
 
         const unitPrice = Math.round(
@@ -126,15 +207,9 @@ export function PosCheckoutPage() {
         setCart((prev) => {
             const existing = prev.find((l) => l.variant_id === variant.variant_id);
             if (existing) {
-                if (existing.quantity + 1 > maxStock) {
-                    setError(
-                        `Only ${maxStock} unit(s) available for ${variant.sku}.`
-                    );
-                    return prev;
-                }
                 return prev.map((l) =>
                     l.variant_id === variant.variant_id
-                        ? { ...l, quantity: l.quantity + 1 }
+                        ? { ...l, quantity: l.quantity + qtyToAdd }
                         : l
                 );
             }
@@ -147,10 +222,28 @@ export function PosCheckoutPage() {
                     sku: variant.sku,
                     unit_price: unitPrice,
                     available_stock: maxStock,
-                    quantity: 1,
+                    quantity: qtyToAdd,
                 },
             ];
         });
+
+        return true;
+    }
+
+    function handleConfirmVariantPicker() {
+        if (!pickerProduct || !selectedVariantId) return;
+        const variant = (pickerProduct.variants ?? []).find(
+            (v) => v.variant_id === selectedVariantId
+        );
+        if (!variant) {
+            setPickerError("Please select a valid variant.");
+            return;
+        }
+
+        const added = handleAddToCart(pickerProduct, variant, pickerQty);
+        if (added) {
+            closeVariantPicker();
+        }
     }
 
     function updateLineQty(variantId: string, delta: number) {
@@ -263,7 +356,10 @@ export function PosCheckoutPage() {
                 customer_phone: normalizedPhone,
                 handoff_method: "shop_pickup",
                 promo_code: appliedPromo?.valid ? appliedPromo.code : undefined,
-                discount_amount: extraDiscount > 0 ? extraDiscount : undefined,
+                discount_amount:
+                    !appliedPromo?.valid && extraDiscount > 0
+                        ? extraDiscount
+                        : undefined,
                 delivery_fee: 0,
                 notes: "In-store POS walk-in sale",
                 items: cart.map((line) => ({
@@ -276,7 +372,7 @@ export function PosCheckoutPage() {
                 Number(order.total_amount ?? totalPayable)
             );
 
-            if (paymentMethod === "mpesa_stk") {
+            if (paymentMethod === "mpesa_stk" && backendTotal > 0) {
                 await initiateMpesaStkPush({
                     order_id: order.order_id,
                     phone_number: normalizedPhone,
@@ -314,6 +410,27 @@ export function PosCheckoutPage() {
         }
     }
 
+    const activePickerVariants = useMemo(
+        () => (pickerProduct?.variants ?? []).filter((v) => v.is_active),
+        [pickerProduct]
+    );
+
+    const selectedVariantObj = useMemo(
+        () =>
+            activePickerVariants.find((v) => v.variant_id === selectedVariantId) ??
+            null,
+        [activePickerVariants, selectedVariantId]
+    );
+
+    const selectedVariantRemaining = useMemo(() => {
+        if (!selectedVariantObj) return 0;
+        const total = Number(selectedVariantObj.available_stock ?? 0);
+        const inCart =
+            cart.find((c) => c.variant_id === selectedVariantObj.variant_id)
+                ?.quantity ?? 0;
+        return Math.max(0, total - inCart);
+    }, [selectedVariantObj, cart]);
+
     return (
         <AdminLayout>
             <div className="mx-auto max-w-7xl">
@@ -323,8 +440,8 @@ export function PosCheckoutPage() {
                             In-Store POS Checkout
                         </h1>
                         <p className="mt-1 text-xs text-zinc-500">
-                            Ring up walk-in customers, apply discounts, and settle cash,
-                            M-Pesa, or bank transfers with atomic FIFO stock deduction.
+                            Select an item to choose size/variant, apply discounts, and settle
+                            cash, M-Pesa, or bank transfers with atomic FIFO stock deduction.
                         </p>
                     </div>
                 </div>
@@ -364,7 +481,7 @@ export function PosCheckoutPage() {
                 )}
 
                 <div className="mt-6 grid gap-6 lg:grid-cols-12">
-                    {/* Left: Product & Variant Picker */}
+                    {/* Left: Product Catalog Grid */}
                     <div className="space-y-4 lg:col-span-7">
                         <div className="rounded-2xl border border-zinc-200/70 bg-white p-4 shadow-2xs">
                             <div className="relative">
@@ -383,67 +500,114 @@ export function PosCheckoutPage() {
                             <div className="rounded-2xl border border-zinc-200/70 bg-white p-10 text-center text-xs text-zinc-400">
                                 Loading active inventory...
                             </div>
-                        ) : sellableVariants.length === 0 ? (
+                        ) : groupedProducts.length === 0 ? (
                             <div className="rounded-2xl border border-zinc-200/70 bg-white p-10 text-center text-xs text-zinc-400">
-                                No matching active product variants found.
+                                No matching active products found.
                             </div>
                         ) : (
                             <div className="grid gap-3 sm:grid-cols-2">
-                                {sellableVariants.map(({ product, variant }) => {
-                                    const stock = Number(variant.available_stock ?? 0);
-                                    const price = Number(
-                                        variant.effective_price ?? product.base_price ?? 0
-                                    );
-                                    const inCartQty =
-                                        cart.find((c) => c.variant_id === variant.variant_id)
-                                            ?.quantity ?? 0;
+                                {groupedProducts.map((group) => {
+                                    const {
+                                        product,
+                                        activeVariants,
+                                        totalStock,
+                                        minPrice,
+                                        maxPrice,
+                                    } = group;
+
+                                    const inCartQty = cart
+                                        .filter((c) =>
+                                            activeVariants.some(
+                                                (v) => v.variant_id === c.variant_id
+                                            )
+                                        )
+                                        .reduce((sum, c) => sum + c.quantity, 0);
+
+                                    const priceLabel =
+                                        minPrice === maxPrice
+                                            ? formatKES(minPrice)
+                                            : `${formatKES(minPrice)} – ${formatKES(maxPrice)}`;
 
                                     return (
                                         <button
-                                            key={variant.variant_id}
+                                            key={product.product_id}
                                             type="button"
-                                            disabled={stock <= 0}
-                                            onClick={() => handleAddToCart(product, variant)}
-                                            className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition ${stock <= 0
+                                            disabled={totalStock <= 0}
+                                            onClick={() => openVariantPicker(group)}
+                                            className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition ${totalStock <= 0
                                                     ? "cursor-not-allowed border-zinc-200/60 bg-zinc-50 opacity-55"
                                                     : "border-zinc-200/80 bg-white shadow-2xs hover:border-[#3B5BFD]"
                                                 }`}
                                         >
-                                            <div>
-                                                <div className="flex items-start justify-between gap-2">
-                                                    <span className="font-mono text-[11px] font-semibold text-zinc-400">
-                                                        {variant.sku}
-                                                    </span>
-                                                    <span
-                                                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${stock <= 0
-                                                                ? "bg-red-100 text-red-700"
-                                                                : stock <= 3
-                                                                    ? "bg-amber-100 text-amber-800"
-                                                                    : "bg-emerald-100 text-emerald-700"
-                                                            }`}
-                                                    >
-                                                        {stock <= 0
-                                                            ? "Out of stock"
-                                                            : `${stock} in stock`}
-                                                    </span>
+                                            <div className="flex items-start gap-3">
+                                                {product.image_url ? (
+                                                    <img
+                                                        src={product.image_url}
+                                                        alt={product.name}
+                                                        className="h-14 w-14 shrink-0 rounded-xl border border-zinc-200/80 object-cover"
+                                                    />
+                                                ) : (
+                                                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 bg-[#F4F5F9] text-zinc-400">
+                                                        <Package className="h-5 w-5" />
+                                                    </div>
+                                                )}
+
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="truncate text-[11px] font-semibold text-zinc-400">
+                                                            {product.category_name ||
+                                                                `${activeVariants.length} option${activeVariants.length === 1
+                                                                    ? ""
+                                                                    : "s"
+                                                                }`}
+                                                        </span>
+                                                        <span
+                                                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${totalStock <= 0
+                                                                    ? "bg-red-100 text-red-700"
+                                                                    : totalStock <= 3
+                                                                        ? "bg-amber-100 text-amber-800"
+                                                                        : "bg-emerald-100 text-emerald-700"
+                                                                }`}
+                                                        >
+                                                            {totalStock <= 0
+                                                                ? "Out of stock"
+                                                                : `${totalStock} in stock`}
+                                                        </span>
+                                                    </div>
+
+                                                    <p className="mt-1 line-clamp-1 text-sm font-bold text-zinc-950">
+                                                        {product.name}
+                                                    </p>
+
+                                                    <div className="mt-1.5 flex flex-wrap gap-1">
+                                                        {activeVariants.slice(0, 4).map((v) => (
+                                                            <span
+                                                                key={v.variant_id}
+                                                                className="rounded-md bg-[#F4F5F9] px-1.5 py-0.5 text-[10px] font-semibold text-zinc-600"
+                                                            >
+                                                                {v.size ||
+                                                                    v.variant_name ||
+                                                                    "Standard"}
+                                                            </span>
+                                                        ))}
+                                                        {activeVariants.length > 4 && (
+                                                            <span className="rounded-md bg-[#F4F5F9] px-1.5 py-0.5 text-[10px] font-semibold text-zinc-500">
+                                                                +{activeVariants.length - 4}
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </div>
-                                                <p className="mt-1.5 text-sm font-bold text-zinc-950">
-                                                    {product.name}
-                                                </p>
-                                                <p className="text-xs text-zinc-500">
-                                                    {variant.variant_name || "Standard"}
-                                                </p>
                                             </div>
 
                                             <div className="mt-3 flex items-center justify-between border-t border-zinc-100 pt-2.5">
                                                 <span className="text-sm font-extrabold text-[#3B5BFD]">
-                                                    {formatKES(price)}
+                                                    {priceLabel}
                                                 </span>
                                                 <span className="inline-flex items-center gap-1 rounded-lg bg-[#F4F5F9] px-2.5 py-1 text-[11px] font-bold text-zinc-800">
                                                     <Plus className="h-3 w-3" />
                                                     {inCartQty > 0
-                                                        ? `In Bag (${inCartQty})`
-                                                        : "Add"}
+                                                        ? `Select (${inCartQty} in bag)`
+                                                        : "Select Options"}
                                                 </span>
                                             </div>
                                         </button>
@@ -477,7 +641,7 @@ export function PosCheckoutPage() {
 
                             {cart.length === 0 ? (
                                 <p className="py-8 text-center text-xs text-zinc-400">
-                                    Tap any product card on the left to add items.
+                                    Tap any product card on the left to choose size &amp; variant.
                                 </p>
                             ) : (
                                 <ul className="divide-y divide-zinc-100">
@@ -491,7 +655,9 @@ export function PosCheckoutPage() {
                                                     {line.product_name}
                                                 </p>
                                                 <p className="text-[11px] text-zinc-500">
-                                                    {line.variant_name} · {formatKES(line.unit_price)}
+                                                    {line.variant_name} ·{" "}
+                                                    <span className="font-mono">{line.sku}</span> ·{" "}
+                                                    {formatKES(line.unit_price)}
                                                 </p>
                                             </div>
                                             <div className="flex items-center gap-1.5">
@@ -756,6 +922,228 @@ export function PosCheckoutPage() {
                     </form>
                 </div>
             </div>
+
+            {/* Variant & Quantity Picker Modal */}
+            {pickerProduct && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-xs"
+                    onClick={closeVariantPicker}
+                >
+                    <div
+                        className="w-full max-w-lg overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        {/* Modal Header */}
+                        <div className="flex items-start justify-between gap-3 border-b border-zinc-100 px-5 py-4">
+                            <div className="flex items-center gap-3">
+                                {pickerProduct.image_url ? (
+                                    <img
+                                        src={pickerProduct.image_url}
+                                        alt={pickerProduct.name}
+                                        className="h-12 w-12 rounded-xl border border-zinc-200 object-cover"
+                                    />
+                                ) : (
+                                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#F4F5F9] text-zinc-400">
+                                        <Package className="h-5 w-5" />
+                                    </div>
+                                )}
+                                <div>
+                                    <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                                        Select Customer Variant
+                                    </p>
+                                    <h3 className="text-base font-extrabold text-zinc-950">
+                                        {pickerProduct.name}
+                                    </h3>
+                                </div>
+                            </div>
+
+                            <button
+                                type="button"
+                                onClick={closeVariantPicker}
+                                aria-label="Close variant selector"
+                                className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-900"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+
+                        {/* Modal Body */}
+                        <div className="space-y-4 p-5">
+                            {pickerError && (
+                                <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                                    <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+                                    <span>{pickerError}</span>
+                                </div>
+                            )}
+
+                            <div>
+                                <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                                    Size / Variant Option
+                                </label>
+                                <div className="mt-2 grid max-h-60 gap-2 overflow-y-auto sm:grid-cols-2">
+                                    {activePickerVariants.map((variant) => {
+                                        const totalStock = Number(
+                                            variant.available_stock ?? 0
+                                        );
+                                        const inCartQty =
+                                            cart.find(
+                                                (c) => c.variant_id === variant.variant_id
+                                            )?.quantity ?? 0;
+                                        const remaining = Math.max(
+                                            0,
+                                            totalStock - inCartQty
+                                        );
+                                        const price = Math.round(
+                                            Number(
+                                                variant.effective_price ??
+                                                pickerProduct.base_price ??
+                                                0
+                                            )
+                                        );
+                                        const isSelected =
+                                            selectedVariantId === variant.variant_id;
+
+                                        return (
+                                            <button
+                                                key={variant.variant_id}
+                                                type="button"
+                                                disabled={remaining <= 0}
+                                                onClick={() => {
+                                                    setSelectedVariantId(
+                                                        variant.variant_id
+                                                    );
+                                                    setPickerQty(1);
+                                                    setPickerError(null);
+                                                }}
+                                                className={`flex flex-col justify-between rounded-xl border p-3 text-left transition ${remaining <= 0
+                                                        ? "cursor-not-allowed border-zinc-200/70 bg-zinc-50 opacity-50"
+                                                        : isSelected
+                                                            ? "border-[#3B5BFD] bg-blue-50/40 ring-1 ring-[#3B5BFD]"
+                                                            : "border-zinc-200 bg-white hover:border-zinc-400"
+                                                    }`}
+                                            >
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="text-xs font-extrabold text-zinc-950">
+                                                        {variant.size
+                                                            ? `${variant.size}${variant.variant_name &&
+                                                                variant.variant_name !==
+                                                                variant.size
+                                                                ? ` · ${variant.variant_name}`
+                                                                : ""
+                                                            }`
+                                                            : variant.variant_name ||
+                                                            "Standard"}
+                                                    </span>
+                                                    <span
+                                                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${remaining <= 0
+                                                                ? "bg-red-100 text-red-700"
+                                                                : remaining <= 3
+                                                                    ? "bg-amber-100 text-amber-800"
+                                                                    : "bg-emerald-100 text-emerald-700"
+                                                            }`}
+                                                    >
+                                                        {remaining <= 0
+                                                            ? "None left"
+                                                            : `${remaining} left`}
+                                                    </span>
+                                                </div>
+
+                                                <div className="mt-2 flex items-center justify-between text-xs">
+                                                    <span className="font-mono text-[10px] text-zinc-400">
+                                                        {variant.sku}
+                                                    </span>
+                                                    <span className="font-extrabold text-[#3B5BFD]">
+                                                        {formatKES(price)}
+                                                    </span>
+                                                </div>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+
+                            {/* Quantity Stepper */}
+                            <div className="flex items-center justify-between rounded-xl border border-zinc-200 bg-[#F4F5F9] px-4 py-3">
+                                <div>
+                                    <p className="text-xs font-bold text-zinc-900">
+                                        Quantity
+                                    </p>
+                                    <p className="text-[11px] text-zinc-500">
+                                        Max available: {selectedVariantRemaining}
+                                    </p>
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={pickerQty <= 1}
+                                        onClick={() =>
+                                            setPickerQty((q) => Math.max(1, q - 1))
+                                        }
+                                        className="rounded-lg border border-zinc-300 bg-white p-1.5 text-zinc-700 hover:bg-zinc-100 disabled:opacity-40"
+                                    >
+                                        <Minus className="h-3.5 w-3.5" />
+                                    </button>
+                                    <span className="w-8 text-center text-sm font-extrabold text-zinc-950">
+                                        {pickerQty}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        disabled={
+                                            pickerQty >= selectedVariantRemaining
+                                        }
+                                        onClick={() =>
+                                            setPickerQty((q) =>
+                                                Math.min(
+                                                    selectedVariantRemaining,
+                                                    q + 1
+                                                )
+                                            )
+                                        }
+                                        className="rounded-lg border border-zinc-300 bg-white p-1.5 text-zinc-700 hover:bg-zinc-100 disabled:opacity-40"
+                                    >
+                                        <Plus className="h-3.5 w-3.5" />
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Modal Footer */}
+                        <div className="flex items-center justify-end gap-2.5 border-t border-zinc-100 bg-[#F4F5F9]/60 px-5 py-3.5">
+                            <button
+                                type="button"
+                                onClick={closeVariantPicker}
+                                className="rounded-xl border border-zinc-300 bg-white px-4 py-2 text-xs font-bold text-zinc-700 hover:bg-zinc-100"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                disabled={
+                                    !selectedVariantObj ||
+                                    selectedVariantRemaining <= 0
+                                }
+                                onClick={handleConfirmVariantPicker}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#3B5BFD] px-5 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50"
+                            >
+                                <ShoppingBag className="h-3.5 w-3.5" />
+                                Add to Basket
+                                {selectedVariantObj
+                                    ? ` (${formatKES(
+                                        Math.round(
+                                            Number(
+                                                selectedVariantObj.effective_price ??
+                                                pickerProduct.base_price ??
+                                                0
+                                            )
+                                        ) * pickerQty
+                                    )})`
+                                    : ""}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </AdminLayout>
     );
 }
