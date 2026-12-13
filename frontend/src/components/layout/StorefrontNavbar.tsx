@@ -111,7 +111,9 @@ export function StorefrontNavbar({
             }
         }
         setNotifOpen(false);
-        navigate(item.link_path || "/orders");
+        navigate(
+            `/notifications?id=${encodeURIComponent(item.notification_id)}`
+        );
     }
 
     async function handleMarkAllRead() {
@@ -267,8 +269,8 @@ export function StorefrontNavbar({
                                                         handleNotificationClick(item)
                                                     }
                                                     className={`w-full px-4 py-3 text-left transition hover:bg-[#F6F5F2] ${item.is_read
-                                                        ? "bg-white"
-                                                        : "bg-blue-50/40"
+                                                            ? "bg-white"
+                                                            : "bg-blue-50/40"
                                                         }`}
                                                 >
                                                     <div className="flex items-start justify-between gap-2">
@@ -288,6 +290,18 @@ export function StorefrontNavbar({
                                             </li>
                                         ))}
                                     </ul>
+                                )}
+
+                                {canReceiveAlerts && (
+                                    <div className="border-t border-zinc-100 bg-[#F6F5F2]/70 px-4 py-2.5 text-center">
+                                        <Link
+                                            to="/notifications"
+                                            onClick={() => setNotifOpen(false)}
+                                            className="text-xs font-bold text-zinc-900 hover:underline"
+                                        >
+                                            Open Notifications Center
+                                        </Link>
+                                    </div>
                                 )}
                             </div>
                         )}

@@ -116,11 +116,11 @@ async def list_promotions(
     db: AsyncSession,
     active_only: bool = False,
 ) -> list[PromotionResponse]:
-    conditions = ["code NOT LIKE 'ARCHIVED_%'"]
+    conditions = ["code NOT LIKE 'ARCHIVED_%'", "code NOT LIKE 'ARC_%'"]
     if active_only:
         conditions.append("is_active = TRUE")
-    where_sql = F"WHERE {' AND '.join(conditions)}"
-    
+    where_sql = f"WHERE {' AND '.join(conditions)}"
+
     res = await db.execute(
         text(f"""
             SELECT promotion_id, code, description, discount_type, discount_value,

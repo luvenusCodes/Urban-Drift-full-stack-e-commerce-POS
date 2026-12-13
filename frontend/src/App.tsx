@@ -8,6 +8,7 @@ import { ProductDetailPage } from "./pages/storefront/ProductDetailPage";
 import { CartPage } from "./pages/storefront/CartPage";
 import { CheckoutPage } from "./pages/storefront/CheckoutPage";
 import { MyOrdersPage } from "./pages/storefront/MyOrdersPage";
+import { NotificationsPage } from "./pages/storefront/NotificationsPage";
 import { ReturnsPage } from "./pages/storefront/ReturnsPage";
 import { OrdersReturnsPage } from "./pages/admin/OrdersReturnsPage";
 import { InventoryPage } from "./pages/admin/InventoryPage";
@@ -36,6 +37,7 @@ export default function App() {
             {/* Guest & Authenticated Customer Checkout / Order Tracking */}
             <Route path="/checkout" element={<CheckoutPage />} />
             <Route path="/orders" element={<MyOrdersPage />} />
+            <Route path="/notifications" element={<NotificationsPage />} />
 
             {/* Staff & Owner Shared Operations Routes */}
             <Route element={<ProtectedRoute requireStaff />}>

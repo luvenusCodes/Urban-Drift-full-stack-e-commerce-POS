@@ -95,8 +95,10 @@ async def get_promotions(
     await db.commit()
 
     promos = await list_promotions(db, active_only=active_only)
-    return [p for p in promos if not str(p.code).startswith("ARCHIVED_")]
-
+    return [
+        p for p in promos
+        if not str(p.code).startswith(("ARCHIVED_", "ARC_"))
+    ]
 
 @router.patch(
     "/{promotion_id}",
@@ -148,7 +150,6 @@ async def delete_promotion(
                 )
             hard_deleted = True
         except IntegrityError:
-            # Referenced by orders or order_promotions — fall back to archiving
             hard_deleted = False
 
         if not hard_deleted:
@@ -161,9 +162,8 @@ async def delete_promotion(
             if starts_at is not None and archived_expires_at <= starts_at:
                 archived_expires_at = starts_at + timedelta(seconds=1)
 
-            # Max 22 chars so it fits safely within VARCHAR(30)/VARCHAR(32)
-            clean_prefix = str(row["code"]).replace("ARCHIVED_", "")[:8]
-            archived_code = f"ARCHIVED_{clean_prefix}_{str(promotion_id)[:6]}"[:24]
+            # Strictly uppercase alphanumeric + underscore to satisfy promotions_code_check
+            archived_code = f"ARC_{str(promotion_id).replace('-', '').upper()[:12]}"
 
             await db.execute(
                 text("""
@@ -188,9 +188,10 @@ async def delete_promotion(
     except SQLAlchemyError as exc:
         await db.rollback()
         logger.exception("Database error deleting promotion %s", promotion_id)
+        db_msg = str(getattr(exc, "orig", exc)).splitlines()[0]
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Unable to delete this promotion right now. Please try again.",
+            detail=f"Unable to delete promotion: {db_msg}",
         ) from exc
 
 
