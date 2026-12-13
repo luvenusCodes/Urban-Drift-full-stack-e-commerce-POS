@@ -240,13 +240,30 @@ async def get_monthly_pnl(
 
     ref_res = await db.execute(
         text("""
-            SELECT COALESCE(SUM(amount), 0) AS refunds_total
-            FROM refunds
-            WHERE (refunded_at AT TIME ZONE 'Africa/Nairobi')::date BETWEEN :start_dt AND :end_dt
+            SELETE
+                COALESCE((
+                    SELECT SUM(amount)
+                    FROM refunds
+                    WHERE (refunded_at AT TIME ZONE 'Africa/Nairobi')::date BETWEEN :start_dt AND :end_dt
+                ), 0)
+                +
+                COALESCE((
+                    SELECT SUM(COALESCE(ri.quantity_returned, 1) * oi.unit_price)
+                    FROM return_requests rr
+                    JOIN return_items ri ON ri.return_id = rr.return_id
+                    JOIN order_items oi ON oi.order_item_id = ri.order_item_id
+                    WHERE rr.status = 'approved'
+                        AND COALESCE(rr.resolution_type, 'refund') = 'refund'
+                        AND NOT EXISTS (
+                            SELECT 1 FROM refunds r WHERE r.return_id = rr.return_id
+                        )
+                        AND (COALESCE(rr.reviewed_at, rr.crreated_at) AT TIME ZONE 'Africa/Nairobi')::date
+                            BETWEEN :start_dt AND :end_dt
+                ), 0) AS refunds_total
         """),
         {"start_dt": start_dt, "end_dt": end_dt},
     )
-    refunds_total = Decimal(ref_res.scalar_one())
+    refunds_total = Decimal(ref_res.scalar_one()).quantize(Decimal("0.01"))
 
     cogs_res = await db.execute(
         text("""
