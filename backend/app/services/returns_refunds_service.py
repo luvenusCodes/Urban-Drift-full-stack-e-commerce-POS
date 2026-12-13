@@ -1142,3 +1142,164 @@ async def record_order_refund(
         detail = await get_return_detail(db, return_id)
         assert detail is not None
         return detail
+
+async def complete_return_exchange(
+        db: AsyncSession,
+        return_id: UUID,
+        replacement_variant_id: UUID,
+        replacement_quantity: int,
+        exchange_notes: str | None,
+        actor_id: UUID,
+) -> ReturnRequestResponse:
+    await ensure_return_schema(db)
+    ret_res = await db.execute(
+        text(""" 
+            SELECT rr.return_id, rr.order_id, rr.status,
+                    o.order_number, o.customer_email, o.customer_phone, o.created_by
+            FROM return_requests rr
+            JOIN orders o ON o.order_id = rr.order_id
+            WHERE rr.return_id = :return_id
+            FOR UPDATE OF rr
+        """),
+        {"return_id": return_id},
+    )
+    ret = ret_res.mappings().first()
+    if not ret: 
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Return request not found.",
+        )
+    if ret["status"] not in ("approved", "requested"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot complete exchange for return in status '{ret['status']}'.",
+        )
+
+    var_res = await db.execute(
+        text(""" 
+            SELECT pv.variant_id, pv.sku, pv.variant_name, p.name AS product_name
+            FROM product_variants pv
+            JOIN products p ON p.product_id = pv.product_id
+            WHERE pv.variant_id = :vid AND pv.deleted_at IS NULL AND p.deleted_at IS NULL
+        """),
+        {"vid": replacement_variant_id},
+    )
+    variant = var_res.mappings().first()
+    if not variant:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Replacement variant not found.",
+        )
+
+    batches_res = await db.execute(
+        text(""" 
+            SELECT batch_id, remaining_quantity, unit_cost
+            FROM inventory_batches
+            WHERE variant_id = :vid AND remaining_quantity > 0
+            ORDER BY received_at ASC, batch_id ASC
+            FOR UPDATE
+        """),
+        {"vid": replacement_variant_id},
+    )
+    batches = batches_res.mappings().all()
+    total_avail = sum(int(b["remaining_quantity"]) for b in batches)
+    if total_avail < replacement_quantity:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Insufficient stock for replacement SKU {variant['sku']} "
+                f"(available {total_avail}, needed {replacement_quantity})."
+            ),
+        )
+
+    remaining = replacement_quantity
+    for b in batches:
+        if remaining <= 0:
+            break
+        take = min(int(b["remaining_quantity"]), remaining)
+        await db.execute(
+            text(""" 
+                UPDATE inventory_batches
+                SET remaining_quantity = remaining_quantity - :take,
+                    updated_at = NOW()
+                WHERE batch_id = :batch_id
+            """),
+            {"take": take, "batch_id": b["batch_id"]},
+        )
+        await db.execute(
+            text(""" 
+                INSERT INTO inventory_movements (
+                    variant_id, batch_id, movement_type, quantity_delta,
+                    unit_cost_snapshot, reference_type, reference_id, notes, created_by
+                )
+                VALUES (
+                    :variant_id, :batch_id, 'sale_out', :qunatity_delta,
+                    :unit_cost_snapshot, 'return_exchange', :reference_id, :notes, :created_by
+                )
+            """),
+            {
+                "variant_id": replacement_variant_id,
+                "batch_id": b["batch_id"],
+                "quantity_delta": -take,
+                "unit_cost_snapshot": b["unit_cost"],
+                "reference_id": return_id,
+                "notes": f"Exchange dispatch for Order {ret['order_number']} ({variant['sku']})",
+                "created_by": actor_id,
+            },
+        )
+        remaining -= take
+
+    summary_note = (
+        f"Exchanged for {variant['product_name']}"
+        f"({variant['variant_name']} • {variant['sku']}) × {replacement_quantity}"
+    )
+    if exchange_notes and exchange_notes.strip():
+        summary_note = f"{summary_note} - {exchange_notes.strip()}"
+
+    await db.execute(
+        text(""" 
+            UPDATE return_requests
+            SET status = 'completed',
+                resolution_notes = CASE
+                    WHEN resolution_notes IS NULL OR resolution_notes = '' THEN :summary_note
+                    ELSE resolution_notes || ' | ' || :summary_note
+                END,
+                reviewed_by = COALESCE(reviewed_by, :actor_id),
+                reviewed_at = COALESCE(reviewed_at, NOW()),
+                updated_at = NOW()
+            WHERE return_id = :return_id
+        """),
+        {
+            "return_id": return_id,
+            "summary_note": summary_note,
+            "actor_id": actor_id,
+        },
+    )
+
+    await create_customer_notification(
+        db,
+        user_id=ret.get("created_by"),
+        customer_email=ret.get("customer_email"),
+        category="return",
+        title=f"Exchange Dispatched - order {ret['order_number']}",
+        message=(
+            f"Your replacement item ({variant['product_name']} - "
+            f"{variant['variant_name']}) is ready/dispatched."
+        ),
+        link_path="/returns",
+        order_number=ret["order_number"],
+    )
+
+    await db.commit()
+
+    notify_return_decision(
+        customer_email=ret.get("customer_email"),
+        customer_phone=ret.get("customer_phone"),
+        order_number=ret["order_number"],
+        status="completed",
+        rejection_reason=summary_note,
+    )
+
+    detail = await get_return_detail(db, return_id)
+    assert detail is not None
+    return detail
