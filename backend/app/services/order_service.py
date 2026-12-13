@@ -255,7 +255,8 @@ async def create_order_atomic(
                 detail="Calculated promotion discount is zero for this order subtotal.",
             )
 
-    discount = Decimal(payload.discount_amount) + promo_discount
+    manual_discount = Decimal(0) if promo_row is not None else Decimal(payload.discount_amount)
+    discount = manual_discount + promo_discount
     delivery_fee = Decimal(payload.delivery_fee)
     total_amount = (subtotal - discount) + delivery_fee
     if total_amount < 0:
@@ -381,6 +382,15 @@ async def create_order_atomic(
         },
     )
     delivery = DeliveryResponse(**dict(del_res.mappings().one()))
+
+    # 6b. Auto-mark zero-total orders as paid and deduct FIFO inventory immediately
+    if total_amount == Decimal(0):
+        await db.execute(
+            text("UPDATE orders SET status = 'paid', updated_at = NOW() WHERE order_id = :order_id"),
+            {"order_id": order_id},
+        )
+        order_row["status"] = "paid"
+        await deduct_inventory_for_order(db, order_id)
 
     await create_customer_notification(
         db,
@@ -621,6 +631,7 @@ async def record_order_payment(
         )
 
     return payment
+
 
 async def update_order_delivery(
     db: AsyncSession,

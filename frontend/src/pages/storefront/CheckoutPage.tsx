@@ -9,6 +9,7 @@ import {
     Smartphone,
     Store,
     Tag,
+    Trash2,
     Truck,
     UserCheck,
     XCircle,
@@ -36,7 +37,7 @@ function isValidKenyanPhone(raw: string): boolean {
 
 export function CheckoutPage() {
     const navigate = useNavigate();
-    const { items, subtotal, clearCart } = useCart();
+    const { items, subtotal, removeItem, clearCart } = useCart();
     const { user } = useAuth();
 
     const [deliveryMethod, setDeliveryMethod] =
@@ -66,6 +67,42 @@ export function CheckoutPage() {
     }, [appliedPromo, subtotal]);
 
     const finalTotal = Math.max(0, subtotal - discountAmount);
+
+    async function handleRemoveSummaryItem(variantId: string) {
+        const target = items.find((i) => i.variant_id === variantId);
+        if (!target) return;
+
+        const nextSubtotal = Math.max(
+            0,
+            subtotal - target.unit_price * target.quantity
+        );
+        removeItem(variantId);
+
+        if (appliedPromo?.valid) {
+            if (nextSubtotal <= 0) {
+                setAppliedPromo(null);
+                setPromoError(null);
+                return;
+            }
+            try {
+                const res = await validatePromoCode(appliedPromo.code, nextSubtotal);
+                if (!res.valid) {
+                    setAppliedPromo(null);
+                    setPromoError("Promo code removed: order total no longer qualifies.");
+                } else {
+                    setAppliedPromo(res);
+                    setPromoError(null);
+                }
+            } catch (err) {
+                setAppliedPromo(null);
+                setPromoError(
+                    err instanceof Error
+                        ? `Promo code removed: ${err.message}`
+                        : "Promo code removed because the updated order no longer qualifies."
+                );
+            }
+        }
+    }
 
     async function handleApplyPromo() {
         const code = promoInput.trim().toUpperCase();
@@ -141,7 +178,10 @@ export function CheckoutPage() {
                         : undefined,
                 delivery_notes: deliveryNotes.trim() || undefined,
                 promo_code: appliedPromo?.valid ? appliedPromo.code : undefined,
-                discount_amount: discountAmount > 0 ? discountAmount : undefined,
+                discount_amount:
+                    !appliedPromo?.valid && discountAmount > 0
+                        ? discountAmount
+                        : undefined,
                 delivery_fee: 0,
                 notes:
                     paymentProvider !== "mpesa"
@@ -156,20 +196,16 @@ export function CheckoutPage() {
             if (paymentProvider === "mpesa") {
                 const backendTotal = Number(order.total_amount ?? 0);
                 const payableAmount = Math.round(
-                    Number.isFinite(backendTotal) && backendTotal > 0
-                        ? backendTotal
-                        : finalTotal
+                    Number.isFinite(backendTotal) ? backendTotal : finalTotal
                 );
 
-                if (payableAmount <= 0) {
-                    throw new Error("Order payable amount must be greater than KES 0.");
+                if (payableAmount > 0) {
+                    await initiateMpesaStkPush({
+                        order_id: order.order_id,
+                        phone_number: formattedPhone,
+                        amount: payableAmount,
+                    });
                 }
-
-                await initiateMpesaStkPush({
-                    order_id: order.order_id,
-                    phone_number: formattedPhone,
-                    amount: payableAmount,
-                });
             }
 
             const guestContact = formattedPhone || customerEmail.trim();
@@ -444,18 +480,32 @@ export function CheckoutPage() {
                                     return (
                                         <li
                                             key={item.variant_id}
-                                            className="flex items-center justify-between py-2.5"
+                                            className="flex items-center justify-between gap-3 py-2.5"
                                         >
-                                            <span className="text-zinc-700">
+                                            <span className="min-w-0 flex-1 text-zinc-700">
                                                 <strong className="font-semibold text-zinc-950">
                                                     {item.product_name}
                                                 </strong>{" "}
                                                 {variantLabel ? `(${variantLabel}) ` : ""}×{" "}
                                                 {item.quantity}
                                             </span>
-                                            <span className="font-bold text-zinc-950">
-                                                {formatKES(item.unit_price * item.quantity)}
-                                            </span>
+                                            <div className="flex shrink-0 items-center gap-2">
+                                                <span className="font-bold text-zinc-950">
+                                                    {formatKES(item.unit_price * item.quantity)}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    disabled={submitting}
+                                                    onClick={() =>
+                                                        void handleRemoveSummaryItem(item.variant_id)
+                                                    }
+                                                    title={`Remove ${item.product_name}`}
+                                                    aria-label={`Remove ${item.product_name}`}
+                                                    className="rounded-md p-1 text-zinc-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
+                                                >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                </button>
+                                            </div>
                                         </li>
                                     );
                                 })}

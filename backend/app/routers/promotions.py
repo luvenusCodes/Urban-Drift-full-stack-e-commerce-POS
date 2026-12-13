@@ -136,26 +136,22 @@ async def delete_promotion(
                 detail="Promotion not found.",
             )
 
-        usage_res = await db.execute(
-            text("""
-                SELECT COUNT(*)
-                FROM order_promotions
-                WHERE promotion_id = :promotion_id
-            """),
-            {"promotion_id": promotion_id},
-        )
-        has_redemptions = int(usage_res.scalar_one() or 0) > 0
+        hard_deleted = False
+        try:
+            async with db.begin_nested():
+                await db.execute(
+                    text("""
+                        DELETE FROM promotions
+                        WHERE promotion_id = :promotion_id
+                    """),
+                    {"promotion_id": promotion_id},
+                )
+            hard_deleted = True
+        except IntegrityError:
+            # Referenced by orders or order_promotions — fall back to archiving
+            hard_deleted = False
 
-        if not has_redemptions:
-            await db.execute(
-                text("""
-                    DELETE FROM promotions
-                    WHERE promotion_id = :promotion_id
-                """),
-                {"promotion_id": promotion_id},
-            )
-            await db.commit()
-        else:
+        if not hard_deleted:
             now_utc = datetime.now(timezone.utc)
             starts_at = row["starts_at"]
             if starts_at is not None and starts_at.tzinfo is None:
@@ -165,7 +161,10 @@ async def delete_promotion(
             if starts_at is not None and archived_expires_at <= starts_at:
                 archived_expires_at = starts_at + timedelta(seconds=1)
 
-            archived_code = f"ARCHIVED_{str(row['code'])[:18]}_{str(promotion_id)[:6]}"
+            # Max 22 chars so it fits safely within VARCHAR(30)/VARCHAR(32)
+            clean_prefix = str(row["code"]).replace("ARCHIVED_", "")[:8]
+            archived_code = f"ARCHIVED_{clean_prefix}_{str(promotion_id)[:6]}"[:24]
+
             await db.execute(
                 text("""
                     UPDATE promotions
@@ -181,8 +180,8 @@ async def delete_promotion(
                     "expires_at": archived_expires_at,
                 },
             )
-            await db.commit()
 
+        await db.commit()
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     except HTTPException:
         raise
