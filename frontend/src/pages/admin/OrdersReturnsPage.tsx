@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
     AlertCircle,
     AlertTriangle,
+    ArrowLeftRight,
+    Banknote,
     Check,
     CheckCircle2,
     Copy,
@@ -16,9 +18,12 @@ import {
     X,
 } from "lucide-react";
 import {
+    completeReturnExchange,
+    fetchAdminProducts,
     fetchAllOrders,
     fetchAllReturns,
     fetchReturnWindowAlerts,
+    issueOrderRefund,
     processOrderReturn,
     updateOrderDelivery,
     updateOrderStatus,
@@ -28,6 +33,7 @@ import {
 } from "../../api/admin";
 import { formatKES } from "../../api/catalogue";
 import { normalizeKenyanPhone } from "../../api/orders";
+import type { Product } from "../../types/api";
 import { AdminLayout } from "../../components/layout/AdminLayout";
 
 const ORDER_STATUSES = [
@@ -74,8 +80,7 @@ function getHandoffBadge(order: AdminOrderDetail) {
         return {
             isPickup: true,
             label: "In-Shop Pickup",
-            className:
-                "border-emerald-200 bg-emerald-50 text-emerald-800",
+            className: "border-emerald-200 bg-emerald-50 text-emerald-800",
         };
     }
 
@@ -100,6 +105,7 @@ export function OrdersReturnsPage() {
     const [orders, setOrders] = useState<AdminOrderDetail[]>([]);
     const [returnsList, setReturnsList] = useState<OrderReturn[]>([]);
     const [windowAlerts, setWindowAlerts] = useState<ReturnWindowAlert[]>([]);
+    const [catalogProducts, setCatalogProducts] = useState<Product[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<string | null>(null);
@@ -116,7 +122,7 @@ export function OrdersReturnsPage() {
     const [outreachNotes, setOutreachNotes] = useState("");
     const [savingDelivery, setSavingDelivery] = useState(false);
 
-    // Return Review Modal
+    // Step 1: Return Review Modal (Approve / Reject)
     const [selectedReturn, setSelectedReturn] = useState<OrderReturn | null>(
         null
     );
@@ -126,6 +132,23 @@ export function OrdersReturnsPage() {
         "approved"
     );
     const [processingReturn, setProcessingReturn] = useState(false);
+
+    // Step 2A: Post-Approval Refund Disbursement Modal
+    const [refundTarget, setRefundTarget] = useState<OrderReturn | null>(null);
+    const [refundAmount, setRefundAmount] = useState<string>("");
+    const [refundMethod, setRefundMethod] = useState<
+        "mpesa" | "cash" | "bank_transfer"
+    >("mpesa");
+    const [refundRef, setRefundRef] = useState<string>("");
+    const [refundReason, setRefundReason] = useState<string>("");
+    const [submittingRefund, setSubmittingRefund] = useState(false);
+
+    // Step 2B: Post-Approval Exchange Fulfillment Modal
+    const [exchangeTarget, setExchangeTarget] = useState<OrderReturn | null>(null);
+    const [exchangeVariantId, setExchangeVariantId] = useState<string>("");
+    const [exchangeQty, setExchangeQty] = useState<number>(1);
+    const [exchangeNotes, setExchangeNotes] = useState<string>("");
+    const [submittingExchange, setSubmittingExchange] = useState(false);
 
     async function loadData() {
         setLoading(true);
@@ -253,8 +276,14 @@ export function OrdersReturnsPage() {
                     decisionStatus === "approved" ? restockItems : false,
                 resolution_notes: resolutionNotes.trim() || undefined,
             });
+            const approvedCopy =
+                decisionStatus === "approved"
+                    ? selectedReturn.resolution_type === "exchange"
+                        ? "Approved! Click 'Complete Exchange' to dispatch the replacement item."
+                        : "Approved! Click 'Issue Refund' to disburse funds and update P&L."
+                    : "Rejected. Customer notified.";
             setFeedback(
-                `Return ${selectedReturn.order_number ?? selectedReturn.return_id.slice(0, 8)} ${decisionStatus}. Customer notified.`
+                `Return ${selectedReturn.order_number ?? selectedReturn.return_id.slice(0, 8)} — ${approvedCopy}`
             );
             setSelectedReturn(null);
             await loadData();
@@ -267,6 +296,123 @@ export function OrdersReturnsPage() {
         }
     }
 
+    function openRefundWorkflow(ret: OrderReturn) {
+        const matchedOrder = orders.find((o) => o.order_id === ret.order_id);
+        let defaultAmount = Number(matchedOrder?.total_amount ?? 0);
+
+        // Estimate returned line total if items match
+        if (matchedOrder?.items && ret.items && ret.items.length > 0) {
+            let sum = 0;
+            for (const ri of ret.items) {
+                const oi = matchedOrder.items.find(
+                    (item) => item.order_item_id === ri.order_item_id
+                );
+                if (oi) {
+                    const qtyReturned = Number(
+                        (ri as unknown as { quantity?: number }).quantity ??
+                        ri.quantity_returned ??
+                        1
+                    );
+                    sum += Number(oi.unit_price ?? 0) * qtyReturned;
+                }
+            }
+            if (sum > 0) defaultAmount = sum;
+        }
+
+        setRefundTarget(ret);
+        setRefundAmount(defaultAmount > 0 ? String(Math.round(defaultAmount)) : "");
+        setRefundMethod("mpesa");
+        setRefundRef("");
+        setRefundReason(`Approved return (${ret.reason})`);
+    }
+
+    async function handleIssueRefund(e: FormEvent) {
+        e.preventDefault();
+        if (!refundTarget) return;
+        const parsedAmount = Number(refundAmount);
+        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+            setError("Enter a valid refund amount greater than KES 0.");
+            return;
+        }
+
+        setSubmittingRefund(true);
+        setError(null);
+        setFeedback(null);
+        try {
+            await issueOrderRefund(refundTarget.order_id, {
+                return_id: refundTarget.return_id,
+                amount: parsedAmount,
+                refund_method: refundMethod,
+                external_reference: refundRef.trim() || undefined,
+                reason: refundReason.trim() || `Return refund — ${refundTarget.reason}`,
+            });
+            setFeedback(
+                `Refund of ${formatKES(parsedAmount)} issued for ${refundTarget.order_number}. Reflected in Dashboard P&L.`
+            );
+            setRefundTarget(null);
+            await loadData();
+        } catch (err) {
+            setError(
+                err instanceof Error ? err.message : "Failed to issue customer refund."
+            );
+        } finally {
+            setSubmittingRefund(false);
+        }
+    }
+
+    async function openExchangeWorkflow(ret: OrderReturn) {
+        setExchangeTarget(ret);
+        setExchangeQty(1);
+        setExchangeNotes("");
+        setExchangeVariantId("");
+        try {
+            const prods =
+                catalogProducts.length > 0
+                    ? catalogProducts
+                    : await fetchAdminProducts();
+            setCatalogProducts(prods);
+            const firstInStock = prods
+                .filter((p) => p.status === "active")
+                .flatMap((p) => p.variants)
+                .find((v) => v.is_active && Number(v.available_stock ?? 0) > 0);
+            if (firstInStock) {
+                setExchangeVariantId(firstInStock.variant_id);
+            }
+        } catch {
+            // Non-blocking
+        }
+    }
+
+    async function handleCompleteExchange(e: FormEvent) {
+        e.preventDefault();
+        if (!exchangeTarget || !exchangeVariantId) {
+            setError("Please select a replacement variant for the exchange.");
+            return;
+        }
+
+        setSubmittingExchange(true);
+        setError(null);
+        setFeedback(null);
+        try {
+            await completeReturnExchange(exchangeTarget.return_id, {
+                replacement_variant_id: exchangeVariantId,
+                replacement_quantity: exchangeQty,
+                notes: exchangeNotes.trim() || undefined,
+            });
+            setFeedback(
+                `Exchange completed for ${exchangeTarget.order_number}. Replacement stock deducted & customer notified.`
+            );
+            setExchangeTarget(null);
+            await loadData();
+        } catch (err) {
+            setError(
+                err instanceof Error ? err.message : "Failed to complete exchange."
+            );
+        } finally {
+            setSubmittingExchange(false);
+        }
+    }
+
     const whatsappPhone = selectedOrder?.customer_phone
         ? normalizeKenyanPhone(selectedOrder.customer_phone)
         : "";
@@ -275,6 +421,17 @@ export function OrdersReturnsPage() {
             `Hi ${selectedOrder?.customer_name || "there"}, this is Urban Drift regarding your order ${selectedOrder?.order_number}. We're reaching out to coordinate your delivery!`
         )}`
         : "";
+
+    const availableExchangeVariants = catalogProducts
+        .filter((p) => p.status === "active")
+        .flatMap((p) =>
+            p.variants
+                .filter((v) => v.is_active && Number(v.available_stock ?? 0) > 0)
+                .map((v) => ({
+                    variant_id: v.variant_id,
+                    label: `${p.name} — ${v.variant_name || "Standard"} (${v.sku}) · ${v.available_stock} in stock`,
+                }))
+        );
 
     return (
         <AdminLayout>
@@ -285,8 +442,8 @@ export function OrdersReturnsPage() {
                             Orders &amp; Returns
                         </h1>
                         <p className="mt-1 text-xs text-zinc-500">
-                            Click any order row to inspect customer contact details,
-                            delivery method, and coordinate dispatch.
+                            Manage order fulfillment, review return evidence, and execute
+                            post-approval refunds or exchanges.
                         </p>
                     </div>
 
@@ -295,8 +452,8 @@ export function OrdersReturnsPage() {
                             type="button"
                             onClick={() => setActiveTab("orders")}
                             className={`rounded-xl px-4 py-1.5 transition ${activeTab === "orders"
-                                ? "bg-[#3B5BFD] text-white"
-                                : "text-zinc-600 hover:text-zinc-950"
+                                    ? "bg-[#3B5BFD] text-white"
+                                    : "text-zinc-600 hover:text-zinc-950"
                                 }`}
                         >
                             Orders ({orders.length})
@@ -305,8 +462,8 @@ export function OrdersReturnsPage() {
                             type="button"
                             onClick={() => setActiveTab("returns")}
                             className={`rounded-xl px-4 py-1.5 transition ${activeTab === "returns"
-                                ? "bg-[#3B5BFD] text-white"
-                                : "text-zinc-600 hover:text-zinc-950"
+                                    ? "bg-[#3B5BFD] text-white"
+                                    : "text-zinc-600 hover:text-zinc-950"
                                 }`}
                         >
                             Returns ({returnsList.length})
@@ -342,8 +499,8 @@ export function OrdersReturnsPage() {
                                     type="button"
                                     onClick={() => setStatusFilter(st)}
                                     className={`rounded-full px-3.5 py-1.5 text-xs font-semibold capitalize transition ${statusFilter === st
-                                        ? "bg-[#3B5BFD] text-white"
-                                        : "border border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300"
+                                            ? "bg-[#3B5BFD] text-white"
+                                            : "border border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300"
                                         }`}
                                 >
                                     {st.replace(/_/g, " ")}
@@ -432,7 +589,7 @@ export function OrdersReturnsPage() {
                                                         </span>
                                                         {!badge.isPickup &&
                                                             order.delivery_town_or_county && (
-                                                                <p className="mt-1 max-w-180px truncate text-[11px] text-zinc-500">
+                                                                <p className="mt-1 max-w-44 truncate text-[11px] text-zinc-500">
                                                                     {order.delivery_town_or_county}
                                                                 </p>
                                                             )}
@@ -526,7 +683,7 @@ export function OrdersReturnsPage() {
                                         <th className="px-5 py-3.5">Photo</th>
                                         <th className="px-5 py-3.5">Reason &amp; Preference</th>
                                         <th className="px-5 py-3.5">Status</th>
-                                        <th className="px-5 py-3.5 text-right">Action</th>
+                                        <th className="px-5 py-3.5 text-right">Workflow Action</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-zinc-100">
@@ -540,84 +697,123 @@ export function OrdersReturnsPage() {
                                             </td>
                                         </tr>
                                     ) : (
-                                        returnsList.map((ret) => (
-                                            <tr
-                                                key={ret.return_id}
-                                                className="hover:bg-[#F4F5F9]/60"
-                                            >
-                                                <td className="px-5 py-3.5 font-mono text-xs font-bold text-[#3B5BFD]">
-                                                    {ret.order_number || ret.order_id.slice(0, 8)}
-                                                </td>
-                                                <td className="px-5 py-3.5 text-xs text-zinc-700">
-                                                    <p className="font-semibold text-zinc-900">
-                                                        {ret.customer_name || "Customer"}
-                                                    </p>
-                                                    <p className="text-[11px] text-zinc-400">
-                                                        {ret.customer_contact || ""}
-                                                    </p>
-                                                </td>
-                                                <td className="px-5 py-3.5">
-                                                    {ret.photo_url ? (
-                                                        <img
-                                                            src={ret.photo_url}
-                                                            alt="Return evidence"
-                                                            className="h-12 w-12 rounded-lg border border-zinc-200 object-cover"
-                                                        />
-                                                    ) : (
-                                                        <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400">
-                                                            <ImageIcon className="h-3.5 w-3.5" />
-                                                            None
-                                                        </span>
-                                                    )}
-                                                </td>
-                                                <td className="px-5 py-3.5 text-xs text-zinc-700">
-                                                    <p className="font-semibold">{ret.reason}</p>
-                                                    <p className="mt-0.5 text-[11px] text-zinc-500">
-                                                        Wants:{" "}
-                                                        <strong>
-                                                            {ret.resolution_type === "exchange"
-                                                                ? "Right Purchase (Exchange)"
-                                                                : "Refund"}
-                                                        </strong>
-                                                    </p>
-                                                    {ret.resolution_notes && (
-                                                        <p className="mt-0.5 text-[11px] text-zinc-500">
-                                                            Note: {ret.resolution_notes}
+                                        returnsList.map((ret) => {
+                                            const isExchange =
+                                                ret.resolution_type === "exchange";
+                                            return (
+                                                <tr
+                                                    key={ret.return_id}
+                                                    className="hover:bg-[#F4F5F9]/60"
+                                                >
+                                                    <td className="px-5 py-3.5 font-mono text-xs font-bold text-[#3B5BFD]">
+                                                        {ret.order_number ||
+                                                            ret.order_id.slice(0, 8)}
+                                                    </td>
+                                                    <td className="px-5 py-3.5 text-xs text-zinc-700">
+                                                        <p className="font-semibold text-zinc-900">
+                                                            {ret.customer_name || "Customer"}
                                                         </p>
-                                                    )}
-                                                </td>
-                                                <td className="px-5 py-3.5">
-                                                    <span
-                                                        className={`rounded-full px-2.5 py-1 text-[11px] font-bold uppercase ${ret.status === "rejected"
-                                                            ? "bg-red-100 text-red-700"
-                                                            : ret.status === "approved" ||
-                                                                ret.status === "completed"
-                                                                ? "bg-emerald-100 text-emerald-800"
-                                                                : "bg-amber-100 text-amber-800"
-                                                            }`}
-                                                    >
-                                                        {ret.status}
-                                                    </span>
-                                                </td>
-                                                <td className="px-5 py-3.5 text-right">
-                                                    {ret.status === "pending" ||
-                                                        ret.status === "requested" ? (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => openProcessModal(ret)}
-                                                            className="inline-flex items-center gap-1 rounded-xl bg-[#3B5BFD] px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                                                        <p className="text-[11px] text-zinc-400">
+                                                            {ret.customer_contact || ""}
+                                                        </p>
+                                                    </td>
+                                                    <td className="px-5 py-3.5">
+                                                        {ret.photo_url ? (
+                                                            <img
+                                                                src={ret.photo_url}
+                                                                alt="Return evidence"
+                                                                className="h-12 w-12 rounded-lg border border-zinc-200 object-cover"
+                                                            />
+                                                        ) : (
+                                                            <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400">
+                                                                <ImageIcon className="h-3.5 w-3.5" />
+                                                                None
+                                                            </span>
+                                                        )}
+                                                    </td>
+                                                    <td className="px-5 py-3.5 text-xs text-zinc-700">
+                                                        <p className="font-semibold">{ret.reason}</p>
+                                                        <p className="mt-0.5 text-[11px] text-zinc-500">
+                                                            Preferred Outcome:{" "}
+                                                            <span
+                                                                className={`rounded px-1.5 py-0.5 font-bold ${isExchange
+                                                                        ? "bg-indigo-50 text-indigo-700"
+                                                                        : "bg-emerald-50 text-emerald-700"
+                                                                    }`}
+                                                            >
+                                                                {isExchange
+                                                                    ? "Make the Right Purchase (Exchange)"
+                                                                    : "Request a Refund"}
+                                                            </span>
+                                                        </p>
+                                                        {ret.resolution_notes && (
+                                                            <p className="mt-1 text-[11px] text-zinc-500">
+                                                                Note: {ret.resolution_notes}
+                                                            </p>
+                                                        )}
+                                                    </td>
+                                                    <td className="px-5 py-3.5">
+                                                        <span
+                                                            className={`rounded-full px-2.5 py-1 text-[11px] font-bold uppercase ${ret.status === "rejected"
+                                                                    ? "bg-red-100 text-red-700"
+                                                                    : ret.status === "completed"
+                                                                        ? "bg-emerald-100 text-emerald-800"
+                                                                        : ret.status === "approved"
+                                                                            ? "bg-blue-100 text-blue-800"
+                                                                            : "bg-amber-100 text-amber-800"
+                                                                }`}
                                                         >
-                                                            <RotateCcw className="h-3.5 w-3.5" />
-                                                            Review
-                                                        </button>
-                                                    ) : (
-                                                        <span className="text-xs text-zinc-400">
-                                                            Reviewed
+                                                            {ret.status}
                                                         </span>
-                                                    )}
-                                                </td>
-                                            </tr>
-                                        ))
+                                                    </td>
+                                                    <td className="px-5 py-3.5 text-right">
+                                                        {ret.status === "pending" ||
+                                                            ret.status === "requested" ? (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openProcessModal(ret)}
+                                                                className="inline-flex items-center gap-1 rounded-xl bg-[#3B5BFD] px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                                                            >
+                                                                <RotateCcw className="h-3.5 w-3.5" />
+                                                                Review
+                                                            </button>
+                                                        ) : ret.status === "approved" ? (
+                                                            isExchange ? (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        openExchangeWorkflow(ret)
+                                                                    }
+                                                                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-indigo-700"
+                                                                >
+                                                                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                                                                    Complete Exchange
+                                                                </button>
+                                                            ) : (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        openRefundWorkflow(ret)
+                                                                    }
+                                                                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-emerald-700"
+                                                                >
+                                                                    <Banknote className="h-3.5 w-3.5" />
+                                                                    Issue Refund
+                                                                </button>
+                                                            )
+                                                        ) : (
+                                                            <span className="text-xs font-medium text-zinc-400">
+                                                                {ret.status === "completed"
+                                                                    ? isExchange
+                                                                        ? "Exchanged"
+                                                                        : "Refunded"
+                                                                    : "Closed"}
+                                                            </span>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })
                                     )}
                                 </tbody>
                             </table>
@@ -782,7 +978,6 @@ export function OrdersReturnsPage() {
                                         </div>
                                     </div>
 
-                                    {/* Quick Contact Action Buttons */}
                                     <div className="flex flex-wrap gap-2">
                                         {whatsappHref && (
                                             <a
@@ -963,6 +1158,7 @@ export function OrdersReturnsPage() {
                     </div>
                 )}
 
+                {/* Step 1: Return Review Modal (Approve / Reject) */}
                 {selectedReturn && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
                         <form
@@ -973,11 +1169,12 @@ export function OrdersReturnsPage() {
                                 Review Return Request — {selectedReturn.order_number}
                             </h2>
                             <p className="mt-1 text-xs text-zinc-600">
-                                Reason: <strong>{selectedReturn.reason}</strong> · Preference:{" "}
+                                Reason: <strong>{selectedReturn.reason}</strong> · Preferred
+                                Outcome:{" "}
                                 <strong className="capitalize">
                                     {selectedReturn.resolution_type === "exchange"
-                                        ? "Right Purchase (Exchange)"
-                                        : "Refund"}
+                                        ? "Make the Right Purchase (Exchange)"
+                                        : "Request a Refund"}
                                 </strong>
                             </p>
 
@@ -1009,7 +1206,11 @@ export function OrdersReturnsPage() {
                                         className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
                                     >
                                         <option value="approved">
-                                            Approve Return (Refund / Exchange)
+                                            Approve Return (Proceed to{" "}
+                                            {selectedReturn.resolution_type === "exchange"
+                                                ? "Exchange"
+                                                : "Refund"}
+                                            )
                                         </option>
                                         <option value="rejected">Reject Return</option>
                                     </select>
@@ -1064,6 +1265,226 @@ export function OrdersReturnsPage() {
                                     {processingReturn
                                         ? "Saving..."
                                         : "Confirm & Notify Customer"}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+
+                {/* Step 2A: Post-Approval Refund Disbursement Workflow Modal */}
+                {refundTarget && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4 backdrop-blur-xs">
+                        <form
+                            onSubmit={handleIssueRefund}
+                            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl"
+                        >
+                            <div className="flex items-center justify-between">
+                                <h2 className="text-lg font-extrabold text-zinc-950">
+                                    Issue Customer Refund — {refundTarget.order_number}
+                                </h2>
+                                <button
+                                    type="button"
+                                    onClick={() => setRefundTarget(null)}
+                                    className="rounded-lg p-1 text-zinc-400 hover:text-zinc-900"
+                                >
+                                    <X className="h-4 w-4" />
+                                </button>
+                            </div>
+                            <p className="mt-1 text-xs text-zinc-500">
+                                Disbursing this refund records it in the financial ledger and
+                                deducts it from <strong>Less: Customer refunds</strong> on the
+                                P&amp;L dashboard.
+                            </p>
+
+                            <div className="mt-4 space-y-3.5">
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Refund Amount (KES) *
+                                    </label>
+                                    <input
+                                        type="number"
+                                        required
+                                        min={1}
+                                        step={1}
+                                        value={refundAmount}
+                                        onChange={(e) => setRefundAmount(e.target.value)}
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm font-bold text-zinc-950"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Disbursement Method *
+                                    </label>
+                                    <select
+                                        value={refundMethod}
+                                        onChange={(e) =>
+                                            setRefundMethod(
+                                                e.target.value as
+                                                | "mpesa"
+                                                | "cash"
+                                                | "bank_transfer"
+                                            )
+                                        }
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    >
+                                        <option value="mpesa">M-Pesa</option>
+                                        <option value="cash">Cash (In-Store)</option>
+                                        <option value="bank_transfer">Bank Transfer</option>
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        M-Pesa / Transaction Reference
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={refundRef}
+                                        onChange={(e) =>
+                                            setRefundRef(e.target.value.toUpperCase())
+                                        }
+                                        placeholder="e.g., SL89K2M1P0"
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 font-mono text-sm uppercase text-zinc-900"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Refund Reason / Audit Note
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={refundReason}
+                                        onChange={(e) => setRefundReason(e.target.value)}
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="mt-6 flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setRefundTarget(null)}
+                                    className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={submittingRefund}
+                                    className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                >
+                                    {submittingRefund
+                                        ? "Issuing Refund..."
+                                        : "Confirm & Issue Refund"}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+
+                {/* Step 2B: Post-Approval Exchange Workflow Modal */}
+                {exchangeTarget && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4 backdrop-blur-xs">
+                        <form
+                            onSubmit={handleCompleteExchange}
+                            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl"
+                        >
+                            <div className="flex items-center justify-between">
+                                <h2 className="text-lg font-extrabold text-zinc-950">
+                                    Complete Exchange — {exchangeTarget.order_number}
+                                </h2>
+                                <button
+                                    type="button"
+                                    onClick={() => setExchangeTarget(null)}
+                                    className="rounded-lg p-1 text-zinc-400 hover:text-zinc-900"
+                                >
+                                    <X className="h-4 w-4" />
+                                </button>
+                            </div>
+                            <p className="mt-1 text-xs text-zinc-500">
+                                Select the replacement size/color/item to dispatch for{" "}
+                                <strong>{exchangeTarget.customer_name || "Customer"}</strong>.
+                                Stock will be deducted automatically.
+                            </p>
+
+                            <div className="mt-4 space-y-3.5">
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Replacement Item &amp; Variant *
+                                    </label>
+                                    <select
+                                        required
+                                        value={exchangeVariantId}
+                                        onChange={(e) =>
+                                            setExchangeVariantId(e.target.value)
+                                        }
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-xs font-semibold text-zinc-900"
+                                    >
+                                        <option value="" disabled>
+                                            Select replacement SKU...
+                                        </option>
+                                        {availableExchangeVariants.map((v) => (
+                                            <option
+                                                key={v.variant_id}
+                                                value={v.variant_id}
+                                            >
+                                                {v.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Replacement Quantity *
+                                    </label>
+                                    <input
+                                        type="number"
+                                        required
+                                        min={1}
+                                        value={exchangeQty}
+                                        onChange={(e) =>
+                                            setExchangeQty(
+                                                Math.max(1, Number(e.target.value || 1))
+                                            )
+                                        }
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-700">
+                                        Exchange Handoff / Rider Notes
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={exchangeNotes}
+                                        onChange={(e) => setExchangeNotes(e.target.value)}
+                                        placeholder="e.g., Swapped Medium for Large via Rider Kevin"
+                                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-2 text-sm text-zinc-900"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="mt-6 flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setExchangeTarget(null)}
+                                    className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={submittingExchange}
+                                    className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                                >
+                                    {submittingExchange
+                                        ? "Completing..."
+                                        : "Dispatch Replacement & Notify"}
                                 </button>
                             </div>
                         </form>

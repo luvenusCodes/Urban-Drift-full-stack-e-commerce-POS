@@ -15,7 +15,7 @@ from app.schemas.mpesa import (
     StkPushInitiateResponse,
     normalize_kenyan_msisdn,
 )
-from app.services.notifications import notify_mpesa_receipt
+from app.services.notifications import notify_mpesa_receipt, create_customer_notification
 from app.services.order_service import deduct_inventory_for_order
 
 logger = logging.getLogger(__name__)
@@ -307,7 +307,7 @@ async def process_stk_callback_background(raw_payload: dict[str, Any]) -> None:
 
                 order_res = await db.execute(
                     text("""
-                        SELECT order_id, order_number, customer_email, customer_phone,
+                        SELECT created_by, order_id, order_number, customer_email, customer_phone,
                                total_amount, status
                         FROM orders
                         WHERE order_id = :order_id
@@ -359,6 +359,17 @@ async def process_stk_callback_background(raw_payload: dict[str, Any]) -> None:
                     },
                 )
 
+            await create_customer_notification(
+                db,
+                user_id=order["created_by"],
+                customer_email=order["customer_email"],
+                category="payment",
+                title=f"Order {order['order_number']} Payment Successful",
+                message=f"M-Pesa payment of KES {int(round(float(payment['amount']))):,} confirmed (Ref: {mpesa_receipt or checkout_request_id}).",
+                link_path="/orders",
+                order_number=order["order_number"],
+            )
+            
             await db.commit()
 
         if notification_payload:

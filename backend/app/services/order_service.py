@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_FLOOR
+
 import re
 import secrets
+
 from typing import Any
 from uuid import UUID
 from fastapi import HTTPException, status
@@ -16,6 +18,12 @@ from app.schemas.orders import (
     OrderResponse,
     PaymentRecordCreate,
     PaymentResponse,
+)
+from app.services.notifications import (
+    create_customer_notification,
+    notify_mpesa_receipt,
+    notify_order_created,
+    notify_order_status_update,
 )
 
 
@@ -374,7 +382,32 @@ async def create_order_atomic(
     )
     delivery = DeliveryResponse(**dict(del_res.mappings().one()))
 
+    await create_customer_notification(
+        db,
+        user_id=created_by,
+        customer_email=payload.customer_email,
+        category="order",
+        title=f"Order {order_number} Placed",
+        message=f"Your order {order_number} (KES {int(round(float(total_amount))):,}) was placed successfully.",
+        link_path="/orders",
+        order_number=order_number,
+    )
+
     await db.commit()
+    if payload.customer_email or payload.customer_phone:
+        notify_order_created(
+            customer_email=payload.customer_email or "",
+            customer_phone=payload.customer_phone,
+            customer_name=payload.customer_name,
+            order_number=order_number,
+            total_amount=total_amount,
+            subtotal_amount=subtotal,
+            discount_amount=discount,
+            delivery_fee=delivery_fee,
+            handoff_method=payload.handoff_method,
+            delivery_address=payload.delivery_town_or_county,
+            items=[item.model_dump() for item in created_items],
+        )
     return OrderResponse(
         **order_row,
         items=created_items,
@@ -468,7 +501,13 @@ async def record_order_payment(
     recorded_by: UUID,
 ) -> PaymentResponse:
     order_res = await db.execute(
-        text("SELECT order_id, total_amount, status FROM orders WHERE order_id = :order_id FOR UPDATE"),
+        text("""
+            SELECT order_id, order_number, customer_email, customer_phone,
+                   created_by, total_amount, status
+            FROM orders
+            WHERE order_id = :order_id
+            FOR UPDATE
+        """),
         {"order_id": order_id},
     )
     order_row = order_res.mappings().first()
@@ -533,6 +572,9 @@ async def record_order_payment(
     )
     payment = PaymentResponse(**dict(pay_res.mappings().one()))
 
+    order_became_paid = False
+    total_paid = Decimal(0)
+
     # Promote order to paid and deduct FIFO stock once completed payments cover total_amount
     if payload.status == "completed" and order_row["status"] == "pending_payment":
         sum_res = await db.execute(
@@ -545,15 +587,40 @@ async def record_order_payment(
         )
         total_paid = sum_res.scalar_one()
         if total_paid >= order_row["total_amount"]:
+            order_became_paid = True
             await db.execute(
                 text("UPDATE orders SET status = 'paid', updated_at = NOW() WHERE order_id = :order_id"),
                 {"order_id": order_id},
             )
             await deduct_inventory_for_order(db, order_id)
 
-    await db.commit()
-    return payment
+            ref_label = cleaned_ref or payload.payment_method.upper()
+            await create_customer_notification(
+                db,
+                user_id=order_row["created_by"],
+                customer_email=order_row["customer_email"],
+                category="payment",
+                title=f"Payment Confirmed — Order {order_row['order_number']}",
+                message=(
+                    f"Payment of KES {int(round(float(total_paid))):,} for Order "
+                    f"{order_row['order_number']} (Ref: {ref_label}) has been confirmed."
+                ),
+                link_path="/orders",
+                order_number=order_row["order_number"],
+            )
 
+    await db.commit()
+
+    if order_became_paid and (order_row["customer_email"] or order_row["customer_phone"]):
+        notify_mpesa_receipt(
+            customer_email=order_row["customer_email"] or "",
+            customer_phone=order_row["customer_phone"],
+            order_number=order_row["order_number"],
+            amount_paid=total_paid,
+            mpesa_receipt=cleaned_ref or payload.payment_method.upper(),
+        )
+
+    return payment
 
 async def update_order_delivery(
     db: AsyncSession,
@@ -568,6 +635,16 @@ async def update_order_delivery(
     existing = del_res.mappings().first()
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Delivery record not found.")
+
+    order_res = await db.execute(
+        text("""
+            SELECT order_number, customer_email, customer_phone, created_by
+            FROM orders
+            WHERE order_id = :order_id
+        """),
+        {"order_id": order_id},
+    )
+    order_row = order_res.mappings().first()
 
     now = datetime.now(timezone.utc)
     dispatched_at = existing["dispatched_at"]
@@ -612,16 +689,50 @@ async def update_order_delivery(
     )
     updated = DeliveryResponse(**dict(upd_res.mappings().one()))
 
-    # Sync parent order fulfillment status when dispatched or delivered
+    # Sync parent order fulfillment status and create in-app notification when dispatched or delivered
     if payload.status == "dispatched":
         await db.execute(
             text("UPDATE orders SET status = 'out_for_delivery', updated_at = NOW() WHERE order_id = :order_id"),
             {"order_id": order_id},
         )
+        if order_row:
+            await create_customer_notification(
+                db,
+                user_id=order_row["created_by"],
+                customer_email=order_row["customer_email"],
+                category="order",
+                title=f"Order {order_row['order_number']} Dispatched",
+                message=f"Order {order_row['order_number']} has been handed to our rider and is out for delivery.",
+                link_path="/orders",
+                order_number=order_row["order_number"],
+            )
     elif payload.status == "delivered":
         await db.execute(
             text("UPDATE orders SET status = 'completed', updated_at = NOW() WHERE order_id = :order_id"),
             {"order_id": order_id},
         )
+        if order_row:
+            await create_customer_notification(
+                db,
+                user_id=order_row["created_by"],
+                customer_email=order_row["customer_email"],
+                category="order",
+                title=f"Order {order_row['order_number']} Delivered",
+                message=f"Order {order_row['order_number']} has been delivered. Thanks for shopping with Urban Drift!",
+                link_path="/orders",
+                order_number=order_row["order_number"],
+            )
+
     await db.commit()
+
+    if order_row and payload.status in ("dispatched", "delivered"):
+        notify_status = "shipped" if payload.status == "dispatched" else "delivered"
+        if order_row["customer_email"] or order_row["customer_phone"]:
+            notify_order_status_update(
+                customer_email=order_row["customer_email"] or "",
+                customer_phone=order_row["customer_phone"],
+                order_number=order_row["order_number"],
+                new_status=notify_status,
+            )
+
     return updated

@@ -472,3 +472,35 @@ export async function updateOrderDelivery(
     );
     return data;
 }
+
+export async function issueOrderRefund(
+    orderId: string,
+    payload: {
+        return_id?: string;
+        amount: number;
+        refund_method: "mpesa" | "cash" | "bank_transfer";
+        external_reference?: string;
+        reason: string;
+    }
+): Promise<void> {
+    await apiClient.post(`/orders/${orderId}/refunds`, {
+        ...payload,
+        amount: Math.round(payload.amount),
+        external_reference: payload.external_reference?.trim() || undefined,
+    });
+}
+
+export async function completeReturnExchange(
+    returnId: string,
+    payload: {
+        replacement_variant_id: string;
+        replacement_quantity: number;
+        notes?: string;
+    }
+): Promise<OrderReturn> {
+    const { data } = await apiClient.post<OrderReturn>(
+        `/returns/${returnId}/exchange`,
+        payload
+    );
+    return data;
+}

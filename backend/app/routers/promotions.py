@@ -1,10 +1,14 @@
 from typing import Any
 from uuid import UUID
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+import logging
 
 from app.core.database import get_db
 from app.dependencies.auth import get_current_user
@@ -23,6 +27,8 @@ from app.services.promotion_service import (
 )
 
 router = APIRouter(prefix="/promotions", tags=["Promotions"])
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_PROMO_PERMS = {
     "promotions:manage",
@@ -114,59 +120,79 @@ async def delete_promotion(
     promotion_id: UUID,
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    existing = await db.execute(
-        text("""
-            SELECT promotion_id, code
-            FROM promotions
-            WHERE promotion_id = :promotion_id
-        """),
-        {"promotion_id": promotion_id},
-    )
-    row = existing.mappings().first()
-    if not row:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Promotion not found.",
-        )
-
-    usage_res = await db.execute(
-        text("""
-            SELECT COUNT(*)
-            FROM order_promotions
-            WHERE promotion_id = :promotion_id
-        """),
-        {"promotion_id": promotion_id},
-    )
-    has_redemptions = int(usage_res.scalar_one() or 0) > 0
-
-    if not has_redemptions:
-        await db.execute(
+    try:
+        existing = await db.execute(
             text("""
-                DELETE FROM promotions
+                SELECT promotion_id, code, starts_at
+                FROM promotions
                 WHERE promotion_id = :promotion_id
             """),
             {"promotion_id": promotion_id},
         )
-        await db.commit()
-    else:
-        archived_code = f"ARCHIVED_{str(row['code'])[:18]}_{str(promotion_id)[:6]}"
-        await db.execute(
+        row = existing.mappings().first()
+        if not row:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Promotion not found.",
+            )
+
+        usage_res = await db.execute(
             text("""
-                UPDATE promotions
-                SET code = :archived_code,
-                    is_active = FALSE,
-                    expires_at = GREATEST(NOW() + INTERVAL '1 second', starts_at + INTERVAL '1 second'),
-                    updated_at = NOW()
+                SELECT COUNT(*)
+                FROM order_promotions
                 WHERE promotion_id = :promotion_id
             """),
-            {
-                "promotion_id": promotion_id,
-                "archived_code": archived_code,
-            },
+            {"promotion_id": promotion_id},
         )
-        await db.commit()
+        has_redemptions = int(usage_res.scalar_one() or 0) > 0
 
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+        if not has_redemptions:
+            await db.execute(
+                text("""
+                    DELETE FROM promotions
+                    WHERE promotion_id = :promotion_id
+                """),
+                {"promotion_id": promotion_id},
+            )
+            await db.commit()
+        else:
+            now_utc = datetime.now(timezone.utc)
+            starts_at = row["starts_at"]
+            if starts_at is not None and starts_at.tzinfo is None:
+                starts_at = starts_at.replace(tzinfo=timezone.utc)
+
+            archived_expires_at = now_utc + timedelta(seconds=1)
+            if starts_at is not None and archived_expires_at <= starts_at:
+                archived_expires_at = starts_at + timedelta(seconds=1)
+
+            archived_code = f"ARCHIVED_{str(row['code'])[:18]}_{str(promotion_id)[:6]}"
+            await db.execute(
+                text("""
+                    UPDATE promotions
+                    SET code = :archived_code,
+                        is_active = FALSE,
+                        expires_at = :expires_at,
+                        updated_at = NOW()
+                    WHERE promotion_id = :promotion_id
+                """),
+                {
+                    "promotion_id": promotion_id,
+                    "archived_code": archived_code,
+                    "expires_at": archived_expires_at,
+                },
+            )
+            await db.commit()
+
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except HTTPException:
+        raise
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        logger.exception("Database error deleting promotion %s", promotion_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to delete this promotion right now. Please try again.",
+        ) from exc
 
 
 @router.post(

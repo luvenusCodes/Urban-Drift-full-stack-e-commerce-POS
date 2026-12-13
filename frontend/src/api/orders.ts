@@ -82,6 +82,9 @@ export async function validatePromoCode(
 
 export async function createOrder(payload: CreateOrderPayload): Promise<Order> {
     const { data } = await apiClient.post<Order>("/orders", payload);
+    if (payload.customer_email) localStorage.setItem("ud_guest_email",
+        payload.customer_email.trim().toLowerCase()
+    );
     return data;
 }
 
@@ -203,4 +206,47 @@ export async function submitCustomerReturn(payload: {
         payload
     );
     return data;
+}
+
+export interface CustomerNotification {
+    notification_id: string;
+    category: "order" | "payment" | "return" | string;
+    title: string;
+    message: string;
+    link_path: string;
+    order_number?: string | null;
+    is_read: boolean;
+    created_at: string;
+}
+
+export async function fetchCustomerNotification(
+    guestEmail?: string | null
+): Promise<CustomerNotification[]> {
+    const cleanEmail = (guestEmail || "").trim().toLowerCase();
+    const { data } = await apiClient.get<CustomerNotification[]>(
+        "/notifications/my",
+        {
+            params: cleanEmail ? { email: cleanEmail } : undefined,
+        }
+    );
+    return Array.isArray(data) ? data : [];
+}
+
+export async function markCustomerNotificationRead(
+    notificationId: string,
+    guestEmail?: string | null
+): Promise<void> {
+    const cleanEmail = (guestEmail || "").trim().toLowerCase();
+    await apiClient.post(`/notifications/${notificationId}/read`, null, {
+        params: cleanEmail ? { email: cleanEmail } : undefined,
+    });
+}
+
+export async function markAllCustomerNotificationRead(
+    guestEmail?: string | null
+): Promise<void> {
+    const cleanEmail = (guestEmail || "").trim().toLowerCase();
+    await apiClient.post("/notifications/read-all", null, {
+        params: cleanEmail ? { email: cleanEmail } : undefined,
+    });
 }

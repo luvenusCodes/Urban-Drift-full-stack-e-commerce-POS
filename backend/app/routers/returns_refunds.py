@@ -3,6 +3,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from pydantic import BaseModel, Field
+
 
 from app.core.database import get_db
 from app.dependencies.auth import (
@@ -21,6 +23,7 @@ from app.schemas.returns_refunds import (
     ReturnWindowAlertResponse,
 )
 from app.services.returns_refunds_service import (
+    complete_return_exchange,
     create_return_request,
     list_return_requests,
     list_return_window_alerts,
@@ -121,3 +124,25 @@ async def issue_order_refund(
     current_user: dict[str, Any] = Depends(require_permission("refunds:process")),
 ) -> RefundResponse:
     return await record_order_refund(db, order_id, payload, processed_by=current_user["user_id"])
+
+class ReturnExchangeRequest(BaseModel):
+    replacement_variant_id: UUID
+    replacement_quantity: int = Field(default=1, ge=1)
+    notes: str | None = None
+
+
+@router.post("/returns/{return_id}/exchange", response_model=ReturnRequestResponse)
+async def fulfill_return_exchange(
+    return_id: UUID,
+    payload: ReturnExchangeRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict[str, Any] = Depends(require_permission("returns:manage")),
+) -> ReturnRequestResponse:
+    return await complete_return_exchange(
+        db=db,
+        return_id=return_id,
+        replacement_variant_id=payload.replacement_variant_id,
+        replacement_quantity=payload.replacement_quantity,
+        exchange_notes=payload.notes,
+        actor_id=current_user["user_id"],
+    )

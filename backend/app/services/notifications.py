@@ -3,7 +3,10 @@ import os
 import smtplib
 from email.message import EmailMessage
 from typing import Any
+from uuid import UUID
 import httpx
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger("urbandrift.notifications")
 
@@ -21,6 +24,74 @@ AT_SENDER_ID = os.getenv("AT_SENDER_ID", "")
 
 def _format_kes(amount: float | int | str) -> str:
     return f"KES {int(round(float(amount))):,}"
+
+
+async def ensure_customer_notifications_schema(db: AsyncSession) -> None:
+    await db.execute(
+        text("""
+            CREATE TABLE IF NOT EXISTS customer_notifications (
+                notification_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                user_id UUID NULL,
+                customer_email VARCHAR(255) NULL,
+                category VARCHAR(40) NOT NULL DEFAULT 'order',
+                title VARCHAR(180) NOT NULL,
+                message TEXT NOT NULL,
+                link_path VARCHAR(255) NOT NULL DEFAULT '/orders',
+                order_number VARCHAR(60) NULL,
+                is_read BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+    )
+    await db.execute(
+        text("""
+            CREATE INDEX IF NOT EXISTS idx_cust_notif_user_id
+            ON customer_notifications (user_id, created_at DESC)
+        """)
+    )
+    await db.execute(
+        text("""
+            CREATE INDEX IF NOT EXISTS idx_cust_notif_email
+            ON customer_notifications (LOWER(customer_email), created_at DESC)
+        """)
+    )
+
+
+async def create_customer_notification(
+    db: AsyncSession,
+    *,
+    user_id: UUID | None = None,
+    customer_email: str | None = None,
+    category: str = "order",
+    title: str,
+    message: str,
+    link_path: str = "/orders",
+    order_number: str | None = None,
+) -> None:
+    clean_email = (customer_email or "").strip().lower() or None
+    if not user_id and not clean_email:
+        return
+
+    await ensure_customer_notifications_schema(db)
+    await db.execute(
+        text("""
+            INSERT INTO customer_notifications (
+                user_id, customer_email, category, title, message, link_path, order_number
+            )
+            VALUES (
+                :user_id, :customer_email, :category, :title, :message, :link_path, :order_number
+            )
+        """),
+        {
+            "user_id": user_id,
+            "customer_email": clean_email,
+            "category": category,
+            "title": title[:180],
+            "message": message,
+            "link_path": link_path,
+            "order_number": order_number,
+        },
+    )
 
 
 def send_email(to_email: str, subject: str, body: str, html_body: str | None = None) -> None:
@@ -128,7 +199,7 @@ def notify_order_created(
         label = f"{name}{f' ({variant})' if variant else ''}"
         item_lines_txt.append(f" - {label} [{sku}] x{qty}: {line_total}")
         item_rows_html.append(
-           f"""
+            f"""
             <tr>
               <td style="padding:10px 0;border-bottom:1px solid #e4e4e7;font-size:13px;color:#18181b;">
                 <strong>{name}</strong>{f' <span style="color:#71717a;">({variant})</span>' if variant else ''}
@@ -137,7 +208,7 @@ def notify_order_created(
               <td style="padding:10px 8px;border-bottom:1px solid #e4e4e7;text-align:center;font-size:13px;color:#3f3f46;">{qty}</td>
               <td style="padding:10px 0;border-bottom:1px solid #e4e4e7;text-align:right;font-size:13px;font-weight:700;color:#18181b;">{line_total}</td>
             </tr>
-            """ 
+            """
         )
 
     items_section_txt = (
@@ -149,10 +220,10 @@ def notify_order_created(
         f"Promo Discount: -{_format_kes(discount_val)}\n" if discount_val > 0 else ""
     )
 
-    subject = f"Urban Drift Confirmation - {order_number}"
+    subject = f"Urban Drift Order Successful - {order_number}"
     body = (
         f"Hi {customer_name},\n\n"
-        f"Thank you for shopping with Urban Drift! Your order has been recorded.\n\n"
+        f"Thank you for shopping with Urban Drift! Your order has been placed successfully.\n\n"
         f"Order Number: {order_number}\n"
         f"Fulfillment: {handoff_label}\n"
         f"{items_section_txt}\n"
@@ -183,7 +254,7 @@ def notify_order_created(
           <div style="margin-top:6px;font-size:12px;color:#a1a1aa;">ORDER CONFIRMATION &amp; DIGITAL RECEIPT</div>
         </div>
         <div style="padding:24px 28px;">
-          <p style="margin:0;font-size:14px;color:#3f3f46;">Hi <strong>{customer_name}</strong>, thank you for your order.</p>
+          <p style="margin:0;font-size:14px;color:#3f3f46;">Hi <strong>{customer_name}</strong>, your order was placed successfully!</p>
           <div style="margin-top:16px;padding:14px 16px;background:#f6f5f2;border-radius:12px;font-size:12px;">
             <div><strong>Order Number:</strong> <span style="font-family:monospace;font-size:13px;">{order_number}</span></div>
             <div style="margin-top:4px;"><strong>Fulfillment:</strong> {handoff_label}</div>
@@ -228,11 +299,10 @@ def notify_order_created(
 
     send_email(customer_email, subject, body, html_body=html_body)
     if customer_phone:
-        send_email(
+        send_sms(
             customer_phone,
-            f"Urban Drift: Order {order_number} ({total_str}) confirmed. Complete your M-pesa PIN prompt if prompted.",
+            f"Urban Drift: Order {order_number} ({total_str}) confirmed. Complete your M-Pesa PIN prompt if prompted.",
         )
-
 
 
 def notify_mpesa_receipt(
@@ -246,7 +316,7 @@ def notify_mpesa_receipt(
     amount_str = _format_kes(amount_paid)
     subject = f"Payment Confirmed - Order {order_number} ({mpesa_receipt})"
     body = (
-        f"Your M-Pesa payment has been confirmed.\n\n"
+        f"Your M-Pesa payment has been confirmed and your order is now successful!\n\n"
         f"Order Number: {order_number}\n"
         f"M-Pesa Receipt: {mpesa_receipt}\n"
         f"Amount Paid: {amount_str}\n\n"
@@ -267,19 +337,23 @@ def notify_order_status_update(
     order_number: str,
     new_status: str,
 ) -> None:
-    if new_status not in {"processing", "shipped", "delivered"}:
+    if new_status not in {"processing", "ready_for_pickup", "shipped", "out_for_delivery", "delivered", "completed"}:
         return
 
     status_messages = {
-        "processing": f"Order {order_number} is now being packed at our Nairobi hub.",
+        "processing": f"Order {order_number} is now being packed at our shop.",
+        "ready_for_pickup": f"Order {order_number} is ready for pickup at Urban Drift.",
         "shipped": f"Order {order_number} has been handed to our rider and is out for delivery.",
+        "out_for_delivery": f"Order {order_number} has been handed to our rider and is out for delivery.",
         "delivered": f"Order {order_number} has been delivered. Thanks for rocking Urban Drift!",
+        "completed": f"Order {order_number} has been delivered and completed. Thanks for shopping with Urban Drift!",
     }
     msg = status_messages[new_status]
+    label = new_status.replace("_", " ").title()
 
     send_email(
         customer_email,
-        f"Urban Drift Order {order_number} - {new_status.capitalize()}",
+        f"Urban Drift Order {order_number} - {label}",
         msg,
     )
     if customer_phone:
@@ -304,7 +378,7 @@ def notify_return_submitted(
                 f"Reason: {reason}\n"
                 f"Preferred Resolution: {pref_label}\n\n"
                 f"The shop owner is currently reviewing your request and photo evidence. "
-                f"We will notify you as soon as a decision is made."
+                f"We will notify you by email and in-app as soon as a decision is made."
             ),
         )
     if customer_phone:
@@ -339,9 +413,9 @@ def notify_return_decision(
         if customer_email:
             send_email(
                 customer_email,
-                f"Urban Drift Return Update - Order {order_number} (Rejected)",
+                f"Urban Drift Return Reviewed - Order {order_number} (Rejected)",
                 (
-                    f"Your return request for Order {order_number} was rejected after owner review.\n\n"
+                    f"Your return request for Order {order_number} has been reviewed and rejected.\n\n"
                     f"Reason: {detail}\n\n"
                     f"If you have questions, please visit our shop with your order details."
                 ),
@@ -352,13 +426,13 @@ def notify_return_decision(
                 f"Urban Drift: Your return request for Order {order_number} was rejected. Reason: {detail}",
             )
     elif status in {"approved", "completed"}:
-        note = f"\nNote: {rejection_reason}" if rejection_reason else ""
+        note = f"\nReviewer Note: {rejection_reason}" if rejection_reason else ""
         if customer_email:
             send_email(
                 customer_email,
-                f"Urban Drift Return Approved - Order {order_number}",
+                f"Urban Drift Return Reviewed - Order {order_number} (Approved)",
                 (
-                    f"Good news! Your return request for Order {order_number} has been approved.{note}\n\n"
+                    f"Good news! Your return request for Order {order_number} has been reviewed and approved.{note}\n\n"
                     f"Our team is processing your refund or replacement item."
                 ),
             )
