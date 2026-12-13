@@ -1,14 +1,12 @@
+from datetime import datetime, timedelta, timezone
+import logging
 from typing import Any
 from uuid import UUID
-from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-
-import logging
 
 from app.core.database import get_db
 from app.dependencies.auth import get_current_user
@@ -36,19 +34,38 @@ ALLOWED_PROMO_PERMS = {
     "promotions:write",
     "promotion:write",
     "promotions:create",
+    "promotions:delete",
 }
+
+ALLOWED_PROMO_ROLES = {"owner", "admin", "staff"}
 
 
 def require_promo_manage(
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    perms = set(current_user.get("permissions") or [])
-    roles = set(current_user.get("roles") or [])
-    if "owner" in roles or (perms & ALLOWED_PROMO_PERMS):
+    raw_perms = current_user.get("permissions") or []
+    raw_roles = current_user.get("roles") or []
+
+    perms = {
+        (p.get("code") or p.get("name") if isinstance(p, dict) else str(p)).strip().lower()
+        for p in raw_perms
+        if p
+    }
+    roles = {
+        (r.get("name") or r.get("code") if isinstance(r, dict) else str(r)).strip().lower()
+        for r in raw_roles
+        if r
+    }
+
+    if (roles & ALLOWED_PROMO_ROLES) or (perms & ALLOWED_PROMO_PERMS):
         return current_user
+
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail="Missing required permission: promotions:manage",
+        detail=(
+            "Missing required permission: promotions:manage "
+            f"(roles={sorted(roles)}, perms={sorted(perms)})"
+        ),
     )
 
 
@@ -96,9 +113,11 @@ async def get_promotions(
 
     promos = await list_promotions(db, active_only=active_only)
     return [
-        p for p in promos
+        p
+        for p in promos
         if not str(p.code).startswith(("ARCHIVED_", "ARC_"))
     ]
+
 
 @router.patch(
     "/{promotion_id}",
@@ -162,7 +181,6 @@ async def delete_promotion(
             if starts_at is not None and archived_expires_at <= starts_at:
                 archived_expires_at = starts_at + timedelta(seconds=1)
 
-            # Strictly uppercase alphanumeric + underscore to satisfy promotions_code_check
             archived_code = f"ARC_{str(promotion_id).replace('-', '').upper()[:12]}"
 
             await db.execute(
