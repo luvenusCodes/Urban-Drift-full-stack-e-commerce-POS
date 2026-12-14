@@ -58,7 +58,6 @@ async def _verify_mpesa_till_receipt(
             detail="Invalid M-Pesa transaction code format. Enter the exact 10-character Safaricom code (e.g., SL89K2M1P0).",
         )
 
-    # Check if a C2B Till confirmation table exists and has this receipt
     c2b_table_res = await db.execute(
         text("SELECT to_regclass('public.mpesa_c2b_transactions')")
     )
@@ -88,7 +87,6 @@ async def _verify_mpesa_till_receipt(
             )
         return
 
-    # Query Safaricom Daraja Transaction Status API if initiator credentials are configured
     initiator = (settings.MPESA_INITIATOR_NAME or "").strip()
     sec_cred = (settings.MPESA_SECURITY_CREDENTIAL or "").strip()
     result_url = (settings.MPESA_RESULT_URL or settings.MPESA_CALLBACK_URL or "").strip()
@@ -178,7 +176,6 @@ async def _verify_mpesa_till_receipt(
                 )
                 await db.flush()
 
-                # Poll briefly for Daraja's async ResultURL callback
                 for _ in range(6):
                     await asyncio.sleep(1.5)
                     chk_res = await db.execute(
@@ -343,6 +340,18 @@ async def create_order_atomic(
             }
         )
 
+    effective_customer_email = (payload.customer_email or "").strip() or None
+    if (
+        not effective_customer_email
+        and created_by is not None
+        and payload.channel != "in_store"
+    ):
+        user_email_res = await db.execute(
+            text("SELECT email FROM users WHERE user_id = :uid LIMIT 1"),
+            {"uid": created_by},
+        )
+        effective_customer_email = user_email_res.scalar_one_or_none()
+
     promo_row: dict[str, Any] | None = None
     promo_discount = Decimal(0)
 
@@ -396,7 +405,7 @@ async def create_order_atomic(
             )
 
         if promo_row["max_uses_per_user"] is not None:
-            if not payload.customer_email and not payload.customer_phone:
+            if not effective_customer_email and not payload.customer_phone:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="customer_email or customer_phone is required to redeem this per-user promotion.",
@@ -415,7 +424,7 @@ async def create_order_atomic(
                 """),
                 {
                     "promotion_id": promo_row["promotion_id"],
-                    "email": payload.customer_email,
+                    "email": effective_customer_email,
                     "phone": payload.customer_phone,
                 },
             )
@@ -473,7 +482,7 @@ async def create_order_atomic(
             "order_number": order_number,
             "channel": payload.channel,
             "customer_name": payload.customer_name,
-            "customer_email": payload.customer_email,
+            "customer_email": effective_customer_email,
             "customer_phone": payload.customer_phone,
             "delivery_town_or_county": payload.delivery_town_or_county,
             "delivery_notes": payload.delivery_notes,
@@ -578,7 +587,7 @@ async def create_order_atomic(
     await create_customer_notification(
         db,
         user_id=created_by,
-        customer_email=payload.customer_email,
+        customer_email=effective_customer_email,
         category="order",
         title=f"Order {order_number} Placed",
         message=f"Your order {order_number} (KES {int(round(float(total_amount))):,}) was placed successfully.",
@@ -587,9 +596,10 @@ async def create_order_atomic(
     )
 
     await db.commit()
-    if payload.customer_email or payload.customer_phone:
+
+    if effective_customer_email or payload.customer_phone:
         notify_order_created(
-            customer_email=payload.customer_email or "",
+            customer_email=effective_customer_email or "",
             customer_phone=payload.customer_phone,
             customer_name=payload.customer_name,
             order_number=order_number,
@@ -601,6 +611,7 @@ async def create_order_atomic(
             delivery_address=payload.delivery_town_or_county,
             items=[item.model_dump() for item in created_items],
         )
+
     return OrderResponse(
         **order_row,
         items=created_items,
@@ -720,7 +731,6 @@ async def record_order_payment(
                 detail="M-Pesa Till transaction code is compulsory.",
             )
 
-        # System-level format + Daraja/C2B Till receipt verification
         await _verify_mpesa_till_receipt(
             db,
             receipt_code=cleaned_ref,

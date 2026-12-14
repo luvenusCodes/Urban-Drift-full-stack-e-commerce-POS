@@ -1,5 +1,6 @@
 import logging
 import smtplib
+import sys
 from email.message import EmailMessage
 from typing import Any
 from uuid import UUID
@@ -11,6 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 
 logger = logging.getLogger("urbandrift.notifications")
+if not logger.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(
+        logging.Formatter("%(levelname)s:     [notifications] %(message)s")
+    )
+    logger.addHandler(_handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
 
 
 def _format_kes(amount: float | int | str) -> str:
@@ -235,6 +244,7 @@ def send_email(
             exc,
         )
 
+
 def send_sms(phone_number: str, message: str) -> None:
     if not phone_number:
         return
@@ -278,6 +288,8 @@ def send_sms(phone_number: str, message: str) -> None:
             resp.raise_for_status()
     except Exception as exc:
         logger.error("Failed to send SMS to %s: %s", normalized, exc)
+
+
 def send_password_reset_code(
     to_email: str,
     full_name: str,
@@ -302,6 +314,7 @@ def send_password_reset_code(
     </div>
     """
     send_email(to_email, subject, body, html_body=html_body)
+
 
 # -- Domain Event Helpers --
 def notify_order_created(

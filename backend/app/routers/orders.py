@@ -19,10 +19,7 @@ from app.schemas.orders import (
     PaymentRecordCreate,
     PaymentResponse,
 )
-from app.services.notifications import (
-    notify_order_created,
-    notify_order_status_update,
-)
+from app.services.notifications import notify_order_status_update
 from app.services.order_service import (
     create_order_atomic,
     get_order_detail,
@@ -53,7 +50,6 @@ def _normalize_phone_digits(raw: str | None) -> str:
 )
 async def create_order(
     payload: OrderCreate,
-    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user: dict[str, Any] | None = Depends(get_optional_current_user),
 ) -> OrderResponse:
@@ -70,22 +66,7 @@ async def create_order(
             )
 
     created_by = current_user["user_id"] if current_user else None
-    order = await create_order_atomic(db, payload, created_by=created_by)
-    background_tasks.add_task(
-        notify_order_created,
-        customer_email=order.customer_email or "",
-        customer_phone=order.customer_phone,
-        customer_name=order.customer_name,
-        order_number=order.order_number,
-        total_amount=order.total_amount,
-        subtotal_amount=order.subtotal_amount,
-        discount_amount=order.discount_amount,
-        delivery_fee=order.delivery_fee,
-        handoff_method=payload.handoff_method,
-        delivery_address=order.delivery_town_or_county,
-        items=[item.model_dump() for item in order.items],
-    )
-    return order
+    return await create_order_atomic(db, payload, created_by=created_by)
 
 
 @router.get("/lookup", response_model=OrderResponse)
