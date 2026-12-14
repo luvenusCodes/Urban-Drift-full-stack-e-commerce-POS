@@ -9,31 +9,16 @@ import {
     Mail,
     User,
 } from "lucide-react";
+import {
+    forgotPasswordRequest,
+    registerRequest,
+    resetPasswordRequest,
+} from "../../api/auth";
 import { useAuth } from "../../context/AuthContext";
 
 const STAFF_ROLES = new Set(["owner", "admin", "manager", "staff"]);
-const API_BASE =
-    (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ||
-    "";
 
 type AuthMode = "login" | "register" | "forgot" | "reset";
-
-async function postAuthJson<T>(path: string, body: Record<string, unknown>): Promise<T> {
-    const res = await fetch(`${API_BASE}${path}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-        throw new Error(
-            typeof data?.detail === "string"
-                ? data.detail
-                : "Request failed. Please check your details and try again."
-        );
-    }
-    return data as T;
-}
 
 export function LoginPage() {
     const { login } = useAuth();
@@ -96,12 +81,11 @@ export function LoginPage() {
 
         setSubmitting(true);
         try {
-            await postAuthJson<{ access_token: string }>("/auth/register", {
+            await registerRequest({
                 full_name: fullName.trim(),
                 email: email.trim(),
                 password,
             });
-            // Sign in through AuthContext so user profile & roles hydrate cleanly
             const profile = await login({ email: email.trim(), password });
             const userIsStaff = profile.roles.some((r) => STAFF_ROLES.has(r));
             navigate(from || (userIsStaff ? "/admin" : "/"), { replace: true });
@@ -119,9 +103,7 @@ export function LoginPage() {
         setSubmitting(true);
 
         try {
-            const res = await postAuthJson<{ message: string }>("/auth/forgot-password", {
-                email: email.trim(),
-            });
+            const res = await forgotPasswordRequest({ email: email.trim() });
             setNotice(res.message);
             switchMode("reset", true);
         } catch (err) {
@@ -151,7 +133,7 @@ export function LoginPage() {
 
         setSubmitting(true);
         try {
-            const res = await postAuthJson<{ message: string }>("/auth/reset-password", {
+            const res = await resetPasswordRequest({
                 email: email.trim(),
                 code: resetCode.trim(),
                 new_password: password,
