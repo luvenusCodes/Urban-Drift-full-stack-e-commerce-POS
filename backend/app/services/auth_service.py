@@ -3,7 +3,7 @@ from typing import Any
 from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.security import verify_password
+from app.core.security import hash_password, verify_password
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +58,58 @@ async def log_login_attempt(
             exc,
         )
 
+async def register_customer(
+        db: AsyncSession,
+        *,
+        full_name: str,
+        email: str,
+        password: str,
+) -> dict[str, Any]:
+    normalized_email = email.strip().lower()
+    clean_name = full_name.strip()
+
+    existing = await db.execute(
+        text(""" 
+            SELECT user_id
+            FROM users
+            WHERE LOWER(email) = :email
+                AND deleted_at IS NULL
+            LIMIT 1
+        """),
+        {"email": normalized_email},
+    )
+    if existing.first():
+        raise ValueError("An account with this email already exists")
+
+    password_hash = hash_password(password)
+
+    created = await db.execute(
+        text(""" 
+            INSERT INTO users (email, full_name, password_hash, status)
+            VALUES (:email, :full_name, :password_hash, 'active')
+            RETURNING user_id, email, full_name, status
+        """),
+        {
+            "email": normalized_email,
+            "full_name": clean_name,
+            "password_hash": password_hash,
+        },
+    )
+    user = dict(created.mappings().one())
+
+    await db.execute(
+        text(""" 
+            INSERT INTO user_roles (user_id, role_id)
+            SELECT :user_id, role_id
+            FROM roles
+            WHERE LOWER(name) = 'customer'
+            LIMIT 1
+        """),
+        {"user_id": user["user_id"]},
+    )
+
+    await db.commit()
+    return user
 
 async def authenticate_user(
     db: AsyncSession,
