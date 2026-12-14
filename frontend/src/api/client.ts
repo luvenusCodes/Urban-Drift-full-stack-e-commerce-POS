@@ -1,7 +1,12 @@
 import axios from "axios";
 
+export const TOKEN_STORAGE_KEY = "ud_access_token";
+
 export const apiClient = axios.create({
-    baseURL: import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000",
+    baseURL:
+        import.meta.env.VITE_API_BASE_URL ||
+        import.meta.env.VITE_API_URL ||
+        "https://urban-drift-full-stack-e-commerce-pos-production.up.railway.app",
     headers: {
         "Content-Type": "application/json",
     },
@@ -19,7 +24,7 @@ function sanitizeErrorMessage(status: number | undefined, rawMessage: string): s
 }
 
 apiClient.interceptors.request.use((config) => {
-    const token = localStorage.getItem("ud_access_token");
+    const token = localStorage.getItem(TOKEN_STORAGE_KEY);
     if (token) {
         config.headers.Authorization = `Bearer ${token}`;
     }
