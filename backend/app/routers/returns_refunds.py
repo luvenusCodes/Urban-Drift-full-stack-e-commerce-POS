@@ -2,9 +2,8 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
-from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, Field
-
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.dependencies.auth import (
@@ -16,6 +15,7 @@ from app.schemas.returns_refunds import (
     CustomerReturnSubmitRequest,
     RefundCreateRequest,
     RefundResponse,
+    ReturnCancelRequest,
     ReturnRequestCreate,
     ReturnRequestResponse,
     ReturnReviewUpdate,
@@ -23,6 +23,7 @@ from app.schemas.returns_refunds import (
     ReturnWindowAlertResponse,
 )
 from app.services.returns_refunds_service import (
+    cancel_return_request,
     complete_return_exchange,
     create_return_request,
     list_return_requests,
@@ -57,6 +58,20 @@ async def customer_submit_return(
 ) -> ReturnRequestResponse:
     actor_id = current_user["user_id"] if current_user else None
     return await submit_customer_return(db, payload, actor_id=actor_id)
+
+
+@router.post(
+    "/returns/{return_id}/cancel",
+    response_model=ReturnRequestResponse,
+)
+async def customer_cancel_return(
+    return_id: UUID,
+    payload: ReturnCancelRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict[str, Any] | None = Depends(get_optional_current_user),
+) -> ReturnRequestResponse:
+    actor_id = current_user["user_id"] if current_user else None
+    return await cancel_return_request(db, return_id, payload, actor_id=actor_id)
 
 
 @router.get(
@@ -124,6 +139,7 @@ async def issue_order_refund(
     current_user: dict[str, Any] = Depends(require_permission("refunds:process")),
 ) -> RefundResponse:
     return await record_order_refund(db, order_id, payload, processed_by=current_user["user_id"])
+
 
 class ReturnExchangeRequest(BaseModel):
     replacement_variant_id: UUID

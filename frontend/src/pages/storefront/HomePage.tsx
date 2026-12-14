@@ -4,6 +4,7 @@ import {
     AlertCircle,
     ArrowRight,
     CheckCircle2,
+    Crown,
     RotateCcw,
     Search,
     ShieldCheck,
@@ -169,6 +170,17 @@ export function HomePage() {
                             <br />
                             VINTAGE SOUL.
                         </h1>
+
+                        {/* Crown Emblem Divider from Official Urban Drift Brand Card */}
+                        <div className="mt-3.5 flex max-w-xs items-center gap-3">
+                            <span className="h-[1.5px] flex-1 bg-gradient-to-r from-[#C89228] to-[#C89228]/35" />
+                            <Crown
+                                className="h-4 w-4 shrink-0 text-[#C89228]"
+                                strokeWidth={2.2}
+                            />
+                            <span className="h-[1.5px] flex-1 bg-gradient-to-l from-[#C89228] to-[#C89228]/35" />
+                        </div>
+
                         <p className="mt-4 max-w-md text-sm leading-relaxed text-zinc-600">
                             Curated everyday movement. Limited-run drops, heavyweight
                             washes, and timeless silhouettes built for the city.
@@ -190,39 +202,80 @@ export function HomePage() {
                         </div>
                     </div>
 
-                    {/* Minimalist Lookbook Rack Accent */}
+                    {/* Lookbook Rack Feature with Actual Product Photography */}
                     <div className="mt-8 grid grid-cols-3 gap-3 lg:col-span-6 lg:mt-0">
-                        <div className="aspect-3/4 flex flex-col justify-between overflow-hidden rounded-xl bg-[#E3DFD7] p-4">
-                            <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">
-                                01 / Utility
-                            </span>
-                            <div>
-                                <p className="text-xs font-bold text-zinc-900">
-                                    Washed Cargos
-                                </p>
-                                <p className="text-[11px] text-zinc-600">Heavy Cotton</p>
+                        {/* 01 / Utility — Washed Cargos */}
+                        <div className="group relative aspect-3/4 overflow-hidden rounded-xl border border-zinc-200/60 bg-[#E3DFD7]">
+                            <img
+                                src="/images/lookbook/washed-cargos.jpg"
+                                alt="Washed Cargos"
+                                className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                                onError={(e) => {
+                                    e.currentTarget.style.display = "none";
+                                }}
+                            />
+                            <div className="absolute inset-0 flex flex-col justify-between bg-gradient-to-b from-black/45 via-transparent to-black/65 p-3.5 text-white">
+                                <span className="text-[10px] font-extrabold uppercase tracking-widest text-zinc-100/95">
+                                    01 / Utility
+                                </span>
+                                <div>
+                                    <p className="text-xs font-extrabold tracking-tight text-white">
+                                        Washed Cargos
+                                    </p>
+                                    <p className="text-[10px] font-medium text-zinc-200">
+                                        Heavy Cotton
+                                    </p>
+                                </div>
                             </div>
                         </div>
-                        <div className="aspect-3/4 flex translate-y-3 flex-col justify-between overflow-hidden rounded-xl bg-[#D8D3C8] p-4">
-                            <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-600">
-                                02 / Core
-                            </span>
-                            <div>
-                                <p className="text-xs font-bold text-zinc-900">
-                                    Boxy Tees
-                                </p>
-                                <p className="text-[11px] text-zinc-700">280 GSM</p>
+
+                        {/* 02 / Core — Boxy Tees */}
+                        <div className="group relative aspect-3/4 translate-y-3 overflow-hidden rounded-xl border border-zinc-200/60 bg-[#D8D3C8]">
+                            <img
+                                src="/images/lookbook/boxy-tees.jpg"
+                                alt="Boxy Tees"
+                                className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                                onError={(e) => {
+                                    e.currentTarget.style.display = "none";
+                                }}
+                            />
+                            <div className="absolute inset-0 flex flex-col justify-between bg-gradient-to-b from-black/45 via-transparent to-black/65 p-3.5 text-white">
+                                <span className="text-[10px] font-extrabold uppercase tracking-widest text-zinc-100/95">
+                                    02 / Core
+                                </span>
+                                <div>
+                                    <p className="text-xs font-extrabold tracking-tight text-white">
+                                        Boxy Tees
+                                    </p>
+                                    <p className="text-[10px] font-medium text-zinc-200">
+                                        280 GSM
+                                    </p>
+                                </div>
                             </div>
                         </div>
-                        <div className="aspect-3/4 flex flex-col justify-between overflow-hidden rounded-xl bg-[#222224] p-4 text-white">
-                            <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-400">
-                                03 / Archive
-                            </span>
-                            <div>
-                                <p className="text-xs font-bold text-white">
-                                    Vintage Outerwear
-                                </p>
-                                <p className="text-[11px] text-zinc-400">Limited Stock</p>
+
+                        {/* 03 / Archive — Vintage Outerwear */}
+                        <div className="group relative aspect-3/4 overflow-hidden rounded-xl border border-zinc-800 bg-[#222224]">
+                            <img
+                                src="/images/lookbook/vintage-outerwear.jpg"
+                                alt="Vintage Outerwear"
+                                className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                                onError={(e) => {
+                                    e.currentTarget.style.display = "none";
+                                }}
+                            />
+                            <div className="absolute inset-0 flex flex-col justify-between bg-gradient-to-b from-black/45 via-transparent to-black/70 p-3.5 text-white">
+                                <span className="text-[10px] font-extrabold uppercase tracking-widest text-zinc-100/95">
+                                    03 / Archive
+                                </span>
+                                <div>
+                                    <p className="text-xs font-extrabold tracking-tight text-white">
+                                        Vintage Outerwear
+                                    </p>
+                                    <p className="text-[10px] font-medium text-zinc-200">
+                                        Limited Stock
+                                    </p>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -323,7 +376,9 @@ export function HomePage() {
                                         >
                                             <input
                                                 type="checkbox"
-                                                checked={selectedCategory === cat.category_id}
+                                                checked={
+                                                    selectedCategory === cat.category_id
+                                                }
                                                 onChange={() =>
                                                     setSelectedCategory(
                                                         selectedCategory === cat.category_id
@@ -354,10 +409,13 @@ export function HomePage() {
                                                 <span className="inline-flex items-center gap-2.5">
                                                     <input
                                                         type="checkbox"
-                                                        checked={selectedVariantFilter === label}
+                                                        checked={
+                                                            selectedVariantFilter === label
+                                                        }
                                                         onChange={() =>
                                                             setSelectedVariantFilter(
-                                                                selectedVariantFilter === label
+                                                                selectedVariantFilter ===
+                                                                    label
                                                                     ? ""
                                                                     : label
                                                             )
@@ -555,7 +613,9 @@ export function HomePage() {
                                                                     <span
                                                                         key={v.variant_id}
                                                                         title={v.variant_name}
-                                                                        className={`h-2.5 w-2.5 rounded-full border border-zinc-300 ${tones[idx % tones.length]
+                                                                        className={`h-2.5 w-2.5 rounded-full border border-zinc-300 ${tones[
+                                                                            idx % tones.length
+                                                                            ]
                                                                             }`}
                                                                     />
                                                                 );

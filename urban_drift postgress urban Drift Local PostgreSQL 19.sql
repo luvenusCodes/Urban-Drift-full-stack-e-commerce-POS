@@ -1209,3 +1209,39 @@ CROSS JOIN target_perms p
 WHERE ur.user_id = '01a23a47-92cb-797a-9a7e-39996c369414'
   AND ur.revoked_at IS NULL
 ON CONFLICT DO NOTHING;
+
+BEGIN;
+	---
+SELECT order_id, COUNT(*)
+FROM public.return_requests
+WHERE status IN ('requested', 'approved', 'rejected', 'completed')
+GROUP BY order_id
+HAVING COUNT(*) > 1;
+	---
+ALTER TABLE public.return_requests
+DROP CONSTRAINT IF EXISTS return_requests_status_check;
+
+ALTER TABLE public.return_requests
+ADD CONSTRAINT return_requests_stack_check
+CHECK (
+	(status)::text = ANY (
+		(ARRAY[
+			'requested'::character varying,
+			'approved'::character varying,
+			'rejected'::character varying,
+			'completed'::character varying,
+			'cancelled'::character varying
+		])::text[]
+	)
+);
+
+	---
+ALTER TABLE public.return_requests
+DROP CONSTRAINT IF EXISTS uq_return_requests_order_id;
+
+	---
+CREATE UNIQUE INDEX IF NOT EXISTS uq_return_requests_active_or_decided_order
+ON public.return_requests (order_id)
+WHERE status IN ('requested', 'approved', 'rejected', 'completed');
+
+COMMIT;

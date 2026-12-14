@@ -1,10 +1,11 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
     AlertCircle,
     ArrowLeft,
     CheckCircle2,
     CreditCard,
+    Loader2,
     Lock,
     Smartphone,
     Store,
@@ -19,9 +20,11 @@ import { useAuth } from "../../context/AuthContext";
 import { formatKES } from "../../api/catalogue";
 import {
     createOrder,
-    initiateMpesaStkPush,
+    getMpesaCheckoutStatus,
+    initiateMpesaCheckoutStkPush,
     normalizeKenyanPhone,
     validatePromoCode,
+    type CreateOrderPayload,
 } from "../../api/orders";
 import type { PromotionValidateResponse } from "../../types/api";
 import { StorefrontNavbar } from "../../components/layout/StorefrontNavbar";
@@ -61,12 +64,101 @@ export function CheckoutPage() {
     const [error, setError] = useState<string | null>(null);
     const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
 
+    // M-Pesa STK confirmation state — Order ID & receipt are generated ONLY after PIN success
+    const [awaitingStkCheckoutId, setAwaitingStkCheckoutId] = useState<string | null>(
+        null
+    );
+    const [stkStatusMessage, setStkStatusMessage] = useState<string>(
+        "Check your phone and enter your M-Pesa PIN to complete payment..."
+    );
+    const [pendingGuestContact, setPendingGuestContact] = useState<string>("");
+
     const discountAmount = useMemo(() => {
         if (!appliedPromo?.valid) return 0;
         return Math.min(subtotal, Number(appliedPromo.discount_applied ?? 0));
     }, [appliedPromo, subtotal]);
 
     const finalTotal = Math.max(0, subtotal - discountAmount);
+
+    // Poll Daraja confirmation status while customer enters their M-Pesa PIN
+    useEffect(() => {
+        if (!awaitingStkCheckoutId) return;
+
+        let active = true;
+        let attempts = 0;
+        const maxAttempts = 36; // ~90 seconds total wait
+
+        const interval = window.setInterval(async () => {
+            attempts += 1;
+            try {
+                const statusRes = await getMpesaCheckoutStatus(awaitingStkCheckoutId);
+                if (!active) return;
+
+                if (statusRes.status === "paid" && statusRes.order_number) {
+                    window.clearInterval(interval);
+                    setAwaitingStkCheckoutId(null);
+                    setSubmitting(false);
+
+                    if (!user && pendingGuestContact) {
+                        sessionStorage.setItem(
+                            "urban_drift_guest_order",
+                            JSON.stringify({
+                                order_number: statusRes.order_number,
+                                contact: pendingGuestContact,
+                            })
+                        );
+                    }
+
+                    clearCart();
+                    navigate("/orders", {
+                        replace: true,
+                        state: {
+                            justOrderedNumber: statusRes.order_number,
+                            justOrderedContact: pendingGuestContact,
+                            mpesaReceiptNumber: statusRes.mpesa_receipt_number,
+                        },
+                    });
+                    return;
+                }
+
+                if (
+                    statusRes.status === "cancelled" ||
+                    statusRes.status === "failed"
+                ) {
+                    window.clearInterval(interval);
+                    setAwaitingStkCheckoutId(null);
+                    setSubmitting(false);
+                    setError(
+                        statusRes.result_desc ||
+                        "M-Pesa payment was cancelled or failed. No order or receipt was created—you can retry below."
+                    );
+                    return;
+                }
+
+                if (attempts >= maxAttempts) {
+                    window.clearInterval(interval);
+                    setAwaitingStkCheckoutId(null);
+                    setSubmitting(false);
+                    setError(
+                        "Timed out waiting for M-Pesa PIN confirmation. No order was created—please retry if you did not complete the prompt."
+                    );
+                }
+            } catch {
+                // Keep polling transiently on brief network blips
+            }
+        }, 2500);
+
+        return () => {
+            active = false;
+            window.clearInterval(interval);
+        };
+    }, [
+        awaitingStkCheckoutId,
+        clearCart,
+        navigate,
+        pendingGuestContact,
+        user,
+    ]);
 
     async function handleRemoveSummaryItem(variantId: string) {
         const target = items.find((i) => i.variant_id === variantId);
@@ -133,6 +225,11 @@ export function CheckoutPage() {
         e.preventDefault();
         if (items.length === 0) return;
 
+        if (paymentProvider !== "mpesa") {
+            setError("Selected payment method is currently unavailable. Please use M-Pesa Express.");
+            return;
+        }
+
         if (!customerName.trim()) {
             setError("Please enter your full name.");
             return;
@@ -143,72 +240,60 @@ export function CheckoutPage() {
             return;
         }
 
-        let formattedPhone = "";
-        if (paymentProvider === "mpesa") {
-            if (!isValidKenyanPhone(mpesaPhone)) {
-                setError(
-                    "Enter a valid Safaricom M-Pesa phone number (e.g., 0712345678)."
-                );
-                return;
-            }
-            formattedPhone = normalizeKenyanPhone(mpesaPhone);
-        } else {
-            if (!isValidKenyanPhone(contactPhone)) {
-                setError(
-                    "Enter a valid Kenyan phone number (e.g., 0712345678) so we can coordinate delivery and order lookup."
-                );
-                return;
-            }
-            formattedPhone = normalizeKenyanPhone(contactPhone);
+        if (!isValidKenyanPhone(mpesaPhone)) {
+            setError(
+                "Enter a valid Safaricom M-Pesa phone number (e.g., 0712345678)."
+            );
+            return;
         }
+        const formattedPhone = normalizeKenyanPhone(mpesaPhone);
 
         setSubmitting(true);
         setError(null);
+
+        const orderPayload: CreateOrderPayload = {
+            channel: "online",
+            customer_name: customerName.trim(),
+            customer_email: customerEmail.trim() || undefined,
+            customer_phone: formattedPhone,
+            handoff_method:
+                deliveryMethod === "delivery" ? "local_rider" : "shop_pickup",
+            delivery_town_or_county:
+                deliveryMethod === "delivery"
+                    ? deliveryTownOrCounty.trim()
+                    : undefined,
+            delivery_notes: deliveryNotes.trim() || undefined,
+            promo_code: appliedPromo?.valid ? appliedPromo.code : undefined,
+            discount_amount:
+                !appliedPromo?.valid && discountAmount > 0
+                    ? discountAmount
+                    : undefined,
+            delivery_fee: 0,
+            items: items.map((item) => ({
+                variant_id: item.variant_id,
+                quantity: item.quantity,
+            })),
+        };
+
+        const guestContact = formattedPhone || customerEmail.trim();
+        setPendingGuestContact(guestContact);
+
         try {
-            const order = await createOrder({
-                channel: "online",
-                customer_name: customerName.trim(),
-                customer_email: customerEmail.trim() || undefined,
-                customer_phone: formattedPhone,
-                handoff_method:
-                    deliveryMethod === "delivery" ? "local_rider" : "shop_pickup",
-                delivery_town_or_county:
-                    deliveryMethod === "delivery"
-                        ? deliveryTownOrCounty.trim()
-                        : undefined,
-                delivery_notes: deliveryNotes.trim() || undefined,
-                promo_code: appliedPromo?.valid ? appliedPromo.code : undefined,
-                discount_amount:
-                    !appliedPromo?.valid && discountAmount > 0
-                        ? discountAmount
-                        : undefined,
-                delivery_fee: 0,
-                notes:
-                    paymentProvider !== "mpesa"
-                        ? `Preferred payment method: ${paymentProvider}`
-                        : undefined,
-                items: items.map((item) => ({
-                    variant_id: item.variant_id,
-                    quantity: item.quantity,
-                })),
-            });
-
-            if (paymentProvider === "mpesa") {
-                const backendTotal = Number(order.total_amount ?? 0);
-                const payableAmount = Math.round(
-                    Number.isFinite(backendTotal) ? backendTotal : finalTotal
+            if (finalTotal > 0) {
+                const stkInit = await initiateMpesaCheckoutStkPush(
+                    formattedPhone,
+                    orderPayload
                 );
-
-                if (payableAmount > 0) {
-                    await initiateMpesaStkPush({
-                        order_id: order.order_id,
-                        phone_number: formattedPhone,
-                        amount: payableAmount,
-                    });
-                }
+                setStkStatusMessage(
+                    `STK Prompt sent to ${mpesaPhone}. Enter your M-Pesa PIN to generate your Order ID and receipt...`
+                );
+                setAwaitingStkCheckoutId(stkInit.checkout_request_id);
+                return;
             }
 
-            const guestContact = formattedPhone || customerEmail.trim();
+            // Zero-total promo orders create immediately
+            const order = await createOrder(orderPayload);
+
             if (!user && guestContact) {
                 sessionStorage.setItem(
                     "urban_drift_guest_order",
@@ -227,13 +312,13 @@ export function CheckoutPage() {
                     justOrderedContact: guestContact,
                 },
             });
+            setSubmitting(false);
         } catch (err) {
             setError(
                 err instanceof Error
                     ? err.message
                     : "Checkout failed. Please try again."
             );
-        } finally {
             setSubmitting(false);
         }
     }
@@ -299,6 +384,22 @@ export function CheckoutPage() {
                     )}
                 </div>
 
+                {/* Live M-Pesa PIN Confirmation Banner */}
+                {awaitingStkCheckoutId && (
+                    <div className="mb-6 flex items-start gap-3.5 rounded-2xl border border-emerald-300 bg-emerald-50 p-5 text-emerald-950 shadow-sm">
+                        <Loader2 className="mt-0.5 h-5 w-5 shrink-0 animate-spin text-emerald-700" />
+                        <div>
+                            <p className="text-sm font-extrabold">
+                                Confirm M-Pesa Prompt on Your Phone
+                            </p>
+                            <p className="mt-1 text-xs leading-relaxed text-emerald-800">
+                                {stkStatusMessage} Your official Order ID and M-Pesa receipt
+                                will be generated immediately once your PIN is confirmed.
+                            </p>
+                        </div>
+                    </div>
+                )}
+
                 {error && (
                     <div className="mb-6 flex items-center gap-2.5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
                         <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
@@ -320,10 +421,11 @@ export function CheckoutPage() {
                             <div className="mt-4 grid grid-cols-2 gap-3">
                                 <button
                                     type="button"
+                                    disabled={submitting}
                                     onClick={() => setDeliveryMethod("delivery")}
                                     className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-xs font-bold transition ${deliveryMethod === "delivery"
-                                        ? "border-zinc-950 bg-zinc-950 text-white"
-                                        : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
+                                            ? "border-zinc-950 bg-zinc-950 text-white"
+                                            : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
                                         }`}
                                 >
                                     <Truck className="h-4 w-4" />
@@ -331,10 +433,11 @@ export function CheckoutPage() {
                                 </button>
                                 <button
                                     type="button"
+                                    disabled={submitting}
                                     onClick={() => setDeliveryMethod("shop_pickup")}
                                     className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-xs font-bold transition ${deliveryMethod === "shop_pickup"
-                                        ? "border-zinc-950 bg-zinc-950 text-white"
-                                        : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
+                                            ? "border-zinc-950 bg-zinc-950 text-white"
+                                            : "border-zinc-200 bg-[#F6F5F2] text-zinc-700 hover:border-zinc-400"
                                         }`}
                                 >
                                     <Store className="h-4 w-4" />
@@ -351,10 +454,11 @@ export function CheckoutPage() {
                                         <input
                                             type="text"
                                             required
+                                            disabled={submitting}
                                             value={customerName}
                                             onChange={(e) => setCustomerName(e.target.value)}
                                             placeholder="Recipient full name"
-                                            className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                                            className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none disabled:opacity-60"
                                         />
                                     </div>
                                     <div>
@@ -363,10 +467,11 @@ export function CheckoutPage() {
                                         </label>
                                         <input
                                             type="email"
+                                            disabled={submitting}
                                             value={customerEmail}
                                             onChange={(e) => setCustomerEmail(e.target.value)}
                                             placeholder="you@example.com"
-                                            className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                                            className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none disabled:opacity-60"
                                         />
                                     </div>
                                 </div>
@@ -379,10 +484,11 @@ export function CheckoutPage() {
                                         <input
                                             type="tel"
                                             required
+                                            disabled={submitting}
                                             value={contactPhone}
                                             onChange={(e) => setContactPhone(e.target.value)}
                                             placeholder="0712345678"
-                                            className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                                            className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none disabled:opacity-60"
                                         />
                                     </div>
                                 )}
@@ -395,12 +501,13 @@ export function CheckoutPage() {
                                         <textarea
                                             rows={2}
                                             required
+                                            disabled={submitting}
                                             value={deliveryTownOrCounty}
                                             onChange={(e) =>
                                                 setDeliveryTownOrCounty(e.target.value)
                                             }
                                             placeholder="e.g., Town, Estate, Street / Landmark, House or Apt No."
-                                            className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                                            className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none disabled:opacity-60"
                                         />
                                     </div>
                                 )}
@@ -411,10 +518,11 @@ export function CheckoutPage() {
                                     </label>
                                     <input
                                         type="text"
+                                        disabled={submitting}
                                         value={deliveryNotes}
                                         onChange={(e) => setDeliveryNotes(e.target.value)}
                                         placeholder="Gate code, preferred delivery window..."
-                                        className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                                        className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none disabled:opacity-60"
                                     />
                                 </div>
                             </div>
@@ -430,17 +538,18 @@ export function CheckoutPage() {
                                     <Tag className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
                                     <input
                                         type="text"
+                                        disabled={submitting}
                                         value={promoInput}
                                         onChange={(e) =>
                                             setPromoInput(e.target.value.toUpperCase())
                                         }
                                         placeholder="ENTER CODE (E.G. DRIFT10)"
-                                        className="w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] py-2 pl-9 pr-3 font-mono text-xs uppercase text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                                        className="w-full rounded-lg border border-zinc-200 bg-[#F6F5F2] py-2 pl-9 pr-3 font-mono text-xs uppercase text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none disabled:opacity-60"
                                     />
                                 </div>
                                 <button
                                     type="button"
-                                    disabled={promoLoading || !promoInput.trim()}
+                                    disabled={submitting || promoLoading || !promoInput.trim()}
                                     onClick={handleApplyPromo}
                                     className="rounded-lg border border-zinc-950 px-4 py-2 text-xs font-bold uppercase tracking-wider text-zinc-950 transition hover:bg-zinc-950 hover:text-white disabled:opacity-40"
                                 >
@@ -544,10 +653,10 @@ export function CheckoutPage() {
                             <div className="mt-4 space-y-2.5">
                                 {/* M-Pesa Express Option */}
                                 <div
-                                    onClick={() => setPaymentProvider("mpesa")}
+                                    onClick={() => !submitting && setPaymentProvider("mpesa")}
                                     className={`cursor-pointer rounded-xl border p-3.5 transition ${paymentProvider === "mpesa"
-                                        ? "border-zinc-950 bg-[#F6F5F2]"
-                                        : "border-zinc-200 hover:border-zinc-400"
+                                            ? "border-zinc-950 bg-[#F6F5F2]"
+                                            : "border-zinc-200 hover:border-zinc-400"
                                         }`}
                                 >
                                     <div className="flex items-center justify-between">
@@ -555,6 +664,7 @@ export function CheckoutPage() {
                                             <input
                                                 type="radio"
                                                 name="paymentProvider"
+                                                disabled={submitting}
                                                 checked={paymentProvider === "mpesa"}
                                                 onChange={() => setPaymentProvider("mpesa")}
                                                 className="h-4 w-4 accent-zinc-950"
@@ -567,7 +677,8 @@ export function CheckoutPage() {
                                                     M-Pesa Express Prompt
                                                 </p>
                                                 <p className="text-[11px] text-zinc-500">
-                                                    Instant STK push to your Safaricom phone
+                                                    Order ID &amp; receipt issued upon PIN
+                                                    confirmation
                                                 </p>
                                             </div>
                                         </div>
@@ -587,76 +698,89 @@ export function CheckoutPage() {
                                             <input
                                                 type="tel"
                                                 required
+                                                disabled={submitting}
                                                 value={mpesaPhone}
                                                 onChange={(e) => setMpesaPhone(e.target.value)}
                                                 placeholder="0712345678"
-                                                className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                                                className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none disabled:opacity-60"
                                             />
                                         </div>
                                     )}
                                 </div>
 
-                                <label
-                                    className={`flex cursor-pointer items-center justify-between rounded-xl border p-3.5 transition ${paymentProvider === "airtel_money"
-                                        ? "border-zinc-950 bg-[#F6F5F2]"
-                                        : "border-zinc-200 hover:border-zinc-400"
-                                        }`}
+                                {/* Airtel Money — Completely Disabled */}
+                                <div
+                                    aria-disabled="true"
+                                    className="cursor-not-allowed select-none rounded-xl border border-zinc-200 bg-zinc-50/80 p-3.5 opacity-65"
                                 >
-                                    <div className="flex items-center gap-3">
-                                        <input
-                                            type="radio"
-                                            name="paymentProvider"
-                                            checked={paymentProvider === "airtel_money"}
-                                            onChange={() => setPaymentProvider("airtel_money")}
-                                            className="h-4 w-4 accent-zinc-950"
-                                        />
-                                        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-red-600 text-white">
-                                            <Smartphone className="h-4 w-4" />
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-3">
+                                            <input
+                                                type="radio"
+                                                name="paymentProvider"
+                                                disabled
+                                                checked={false}
+                                                readOnly
+                                                className="h-4 w-4 cursor-not-allowed accent-zinc-400"
+                                            />
+                                            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-red-600/80 text-white">
+                                                <Smartphone className="h-4 w-4" />
+                                            </div>
+                                            <div>
+                                                <p className="text-xs font-bold text-zinc-700">
+                                                    Airtel Money
+                                                </p>
+                                                <p className="text-[11px] text-zinc-500">
+                                                    Pay via Airtel Money mobile wallet
+                                                </p>
+                                                <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-red-600">
+                                                    <AlertCircle className="h-3 w-3 shrink-0" />
+                                                    Service currently unavailable
+                                                </p>
+                                            </div>
                                         </div>
-                                        <div>
-                                            <p className="text-xs font-bold text-zinc-950">
-                                                Airtel Money
-                                            </p>
-                                            <p className="text-[11px] text-zinc-500">
-                                                Pay via Airtel Money mobile wallet
-                                            </p>
-                                        </div>
+                                        <span className="shrink-0 rounded bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700">
+                                            Mobile Money
+                                        </span>
                                     </div>
-                                    <span className="rounded bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700">
-                                        Mobile Money
-                                    </span>
-                                </label>
+                                </div>
 
-                                <label
-                                    className={`flex cursor-pointer items-center justify-between rounded-xl border p-3.5 transition ${paymentProvider === "card"
-                                        ? "border-zinc-950 bg-[#F6F5F2]"
-                                        : "border-zinc-200 hover:border-zinc-400"
-                                        }`}
+                                {/* Visa / Mastercard — Completely Disabled */}
+                                <div
+                                    aria-disabled="true"
+                                    className="cursor-not-allowed select-none rounded-xl border border-zinc-200 bg-zinc-50/80 p-3.5 opacity-65"
                                 >
-                                    <div className="flex items-center gap-3">
-                                        <input
-                                            type="radio"
-                                            name="paymentProvider"
-                                            checked={paymentProvider === "card"}
-                                            onChange={() => setPaymentProvider("card")}
-                                            className="h-4 w-4 accent-zinc-950"
-                                        />
-                                        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900 text-white">
-                                            <CreditCard className="h-4 w-4" />
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-3">
+                                            <input
+                                                type="radio"
+                                                name="paymentProvider"
+                                                disabled
+                                                checked={false}
+                                                readOnly
+                                                className="h-4 w-4 cursor-not-allowed accent-zinc-400"
+                                            />
+                                            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-700 text-white">
+                                                <CreditCard className="h-4 w-4" />
+                                            </div>
+                                            <div>
+                                                <p className="text-xs font-bold text-zinc-700">
+                                                    Visa / Mastercard
+                                                </p>
+                                                <p className="text-[11px] text-zinc-500">
+                                                    Pay securely at pickup or via card link
+                                                </p>
+                                                <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-red-600">
+                                                    <AlertCircle className="h-3 w-3 shrink-0" />
+                                                    Service currently unavailable
+                                                </p>
+                                            </div>
                                         </div>
-                                        <div>
-                                            <p className="text-xs font-bold text-zinc-950">
-                                                Visa / Mastercard
-                                            </p>
-                                            <p className="text-[11px] text-zinc-500">
-                                                Pay securely at pickup or via card link
-                                            </p>
-                                        </div>
+                                        <span className="shrink-0 rounded bg-zinc-100 px-2 py-0.5 text-[10px] font-bold text-zinc-600">
+                                            Card
+                                        </span>
                                     </div>
-                                    <span className="rounded bg-zinc-100 px-2 py-0.5 text-[10px] font-bold text-zinc-700">
-                                        Card
-                                    </span>
-                                </label>
+                                </div>
                             </div>
 
                             <button
@@ -664,11 +788,11 @@ export function CheckoutPage() {
                                 disabled={submitting}
                                 className="mt-5 w-full rounded-xl bg-zinc-950 py-3.5 text-xs font-bold uppercase tracking-wider text-white transition hover:bg-zinc-800 disabled:opacity-50"
                             >
-                                {submitting
-                                    ? "Processing Order..."
-                                    : paymentProvider === "mpesa"
-                                        ? `Send M-Pesa Prompt (${formatKES(finalTotal)})`
-                                        : `Place Order (${formatKES(finalTotal)})`}
+                                {awaitingStkCheckoutId
+                                    ? "Waiting for M-Pesa PIN..."
+                                    : submitting
+                                        ? "Sending M-Pesa Prompt..."
+                                        : `Send M-Pesa Prompt (${formatKES(finalTotal)})`}
                             </button>
 
                             <button

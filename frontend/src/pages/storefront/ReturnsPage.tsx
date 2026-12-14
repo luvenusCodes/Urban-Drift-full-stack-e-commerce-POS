@@ -3,9 +3,11 @@ import { Link } from "react-router-dom";
 import {
     AlertCircle,
     ArrowLeft,
+    Ban,
     Camera,
     CheckCircle2,
     Clock,
+    Lock,
     PackageCheck,
     RefreshCw,
     RotateCcw,
@@ -15,6 +17,7 @@ import {
 import { StorefrontNavbar } from "../../components/layout/StorefrontNavbar";
 import { formatKES } from "../../api/catalogue";
 import {
+    cancelCustomerReturn,
     lookupOrderForReturn,
     submitCustomerReturn,
     type CustomerReturnLookupResponse,
@@ -75,6 +78,21 @@ export function ReturnsPage() {
     const [submitError, setSubmitError] = useState<string | null>(null);
     const [submittedSuccess, setSubmittiedSuccess] = useState(false);
 
+    const [cancellingId, setCancellingId] = useState<string | null>(null);
+    const [cancelError, setCancelError] = useState<string | null>(null);
+    const [cancelledSuccess, setCancelledSuccess] = useState(false);
+
+    function initializeItemSelection(res: CustomerReturnLookupResponse) {
+        const initialSelection: Record<string, number> = {};
+        for (const item of res.items) {
+            const remaining = Math.max(0, item.quantity - item.already_returned);
+            if (remaining > 0) {
+                initialSelection[item.order_item_id] = remaining;
+            }
+        }
+        setSelectedItems(initialSelection);
+    }
+
     async function handleLookup(e: FormEvent) {
         e.preventDefault();
         if (!orderRef.trim()) return;
@@ -82,7 +100,9 @@ export function ReturnsPage() {
         setLookingUp(true);
         setLookupError(null);
         setSubmitError(null);
+        setCancelError(null);
         setSubmittiedSuccess(false);
+        setCancelledSuccess(false);
 
         try {
             const res = await lookupOrderForReturn(
@@ -90,15 +110,7 @@ export function ReturnsPage() {
                 contact.trim() || undefined
             );
             setOrderData(res);
-
-            const initialSelection: Record<string, number> = {};
-            for (const item of res.items) {
-                const remaining = Math.max(0, item.quantity - item.already_returned);
-                if (remaining > 0) {
-                    initialSelection[item.order_item_id] = remaining;
-                }
-            }
-            setSelectedItems(initialSelection);
+            initializeItemSelection(res);
         } catch (err) {
             setOrderData(null);
             setLookupError(
@@ -108,6 +120,40 @@ export function ReturnsPage() {
             );
         } finally {
             setLookingUp(false);
+        }
+    }
+
+    async function handleCancelPendingReturn(returnId: string) {
+        if (!orderData) return;
+
+        const confirmed = window.confirm(
+            "Cancel this pending return request? Once cancelled, you can submit a new request for this order within the 7-day return window."
+        );
+        if (!confirmed) return;
+
+        setCancellingId(returnId);
+        setCancelError(null);
+        setSubmittiedSuccess(false);
+
+        try {
+            await cancelCustomerReturn(returnId, {
+                contact: contact.trim() || undefined,
+            });
+            setCancelledSuccess(true);
+            const refreshed = await lookupOrderForReturn(
+                orderData.order_id,
+                contact.trim() || undefined
+            );
+            setOrderData(refreshed);
+            initializeItemSelection(refreshed);
+        } catch (err) {
+            setCancelError(
+                err instanceof Error
+                    ? err.message
+                    : "Unable to cancel return request."
+            );
+        } finally {
+            setCancellingId(null);
         }
     }
 
@@ -140,7 +186,7 @@ export function ReturnsPage() {
 
     async function handleSubmitReturn(e: FormEvent) {
         e.preventDefault();
-        if (!orderData) return;
+        if (!orderData || orderData.can_submit_claim === false) return;
 
         const chosenEntries = Object.entries(selectedItems).filter(
             ([, qty]) => qty > 0
@@ -160,6 +206,7 @@ export function ReturnsPage() {
 
         setSubmitting(true);
         setSubmitError(null);
+        setCancelledSuccess(false);
         try {
             await submitCustomerReturn({
                 order_ref: orderData.order_id,
@@ -186,6 +233,7 @@ export function ReturnsPage() {
             setPhotoUrl("");
             setPhotoName("");
             setAdditionalNotes("");
+            setReason("");
         } catch (err) {
             setSubmitError(
                 err instanceof Error
@@ -196,6 +244,9 @@ export function ReturnsPage() {
             setSubmitting(false);
         }
     }
+
+    const canSubmitClaim = orderData ? orderData.can_submit_claim !== false : false;
+    const blockingStatus = orderData?.blocking_claim_status ?? null;
 
     return (
         <div className="min-h-screen bg-white text-zinc-900">
@@ -215,7 +266,8 @@ export function ReturnsPage() {
                     </h1>
                     <p className="mt-1 text-xs text-zinc-500">
                         Enter your Order ID or Order Number within 7 days of purchase to
-                        request a refund or exchange for the right item.
+                        request a refund or exchange for the right item. Each order allows
+                        one active or reviewed claim.
                     </p>
                 </div>
 
@@ -243,7 +295,7 @@ export function ReturnsPage() {
                         </div>
                         <div className="sm:col-span-4">
                             <label className="block text-xs font-semibold text-zinc-700">
-                                Phone or Email (Optional)
+                                Phone or Email
                             </label>
                             <input
                                 type="text"
@@ -286,10 +338,35 @@ export function ReturnsPage() {
                             </p>
                             <p className="mt-1 text-xs text-emerald-800">
                                 Your uploaded photo, return reason, and resolution preference
-                                have been sent to the shop owner for review. You will be
-                                notified once reviewed.
+                                have been sent to the shop owner for review. You can cancel
+                                this request below before the owner reviews it if you need to
+                                make changes.
                             </p>
                         </div>
+                    </div>
+                )}
+
+                {/* Notification Banner after Cancelling Pending Request */}
+                {cancelledSuccess && (
+                    <div className="mt-6 flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-950">
+                        <Ban className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+                        <div>
+                            <p className="font-extrabold">
+                                Pending Return Request Cancelled
+                            </p>
+                            <p className="mt-1 text-xs text-amber-900">
+                                Your previous unreviewed request has been cancelled. You may
+                                submit a corrected return request below while within the 7-day
+                                return window.
+                            </p>
+                        </div>
+                    </div>
+                )}
+
+                {cancelError && (
+                    <div className="mt-6 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700">
+                        <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+                        <span>{cancelError}</span>
                     </div>
                 )}
 
@@ -311,11 +388,13 @@ export function ReturnsPage() {
                                         </span>
                                         <span
                                             className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase ${ret.status === "rejected"
-                                                ? "bg-red-100 text-red-700"
-                                                : ret.status === "approved" ||
-                                                    ret.status === "completed"
-                                                    ? "bg-emerald-100 text-emerald-800"
-                                                    : "bg-amber-100 text-amber-800"
+                                                    ? "bg-red-100 text-red-700"
+                                                    : ret.status === "cancelled"
+                                                        ? "bg-zinc-200 text-zinc-700"
+                                                        : ret.status === "approved" ||
+                                                            ret.status === "completed"
+                                                            ? "bg-emerald-100 text-emerald-800"
+                                                            : "bg-amber-100 text-amber-800"
                                                 }`}
                                         >
                                             {ret.status === "requested"
@@ -331,6 +410,29 @@ export function ReturnsPage() {
                                                 : "Refund"}
                                         </strong>
                                     </p>
+
+                                    {ret.status === "requested" && (
+                                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/80 pt-3">
+                                            <span className="text-[11px] text-zinc-500">
+                                                Awaiting owner review. You can cancel now if you
+                                                need to resubmit.
+                                            </span>
+                                            <button
+                                                type="button"
+                                                disabled={cancellingId === ret.return_id}
+                                                onClick={() =>
+                                                    handleCancelPendingReturn(ret.return_id)
+                                                }
+                                                className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-[11px] font-bold text-red-700 transition hover:bg-red-50 disabled:opacity-50"
+                                            >
+                                                <Ban className="h-3.5 w-3.5" />
+                                                {cancellingId === ret.return_id
+                                                    ? "Cancelling..."
+                                                    : "Cancel Request Before Review"}
+                                            </button>
+                                        </div>
+                                    )}
+
                                     {ret.status === "rejected" && ret.resolution_notes && (
                                         <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">
                                             <strong>Owner Rejection Reason:</strong>{" "}
@@ -343,8 +445,33 @@ export function ReturnsPage() {
                     </div>
                 )}
 
-                {/* Step 2: Return Details Form */}
-                {orderData && (
+                {/* Lockout Banner when an active or already-decided claim exists */}
+                {orderData && !canSubmitClaim && (
+                    <div className="mt-6 flex items-start gap-3 rounded-2xl border border-zinc-300 bg-[#F6F5F2] p-5 text-xs text-zinc-800">
+                        <Lock className="mt-0.5 h-5 w-5 shrink-0 text-zinc-900" />
+                        <div>
+                            <p className="text-sm font-extrabold text-zinc-950">
+                                {blockingStatus === "requested"
+                                    ? "Claim Currently Pending Owner Review"
+                                    : `Return Claim Closed (${blockingStatus?.toUpperCase()})`}
+                            </p>
+                            <p className="mt-1 leading-relaxed text-zinc-600">
+                                {blockingStatus === "requested"
+                                    ? "Order " +
+                                    orderData.order_number +
+                                    " already has a return request awaiting review. Only one active claim is permitted per order. If you made a mistake, use 'Cancel Request Before Review' above before the owner makes a decision."
+                                    : "Order " +
+                                    orderData.order_number +
+                                    " has already been reviewed and closed (" +
+                                    blockingStatus +
+                                    "). Under our one-claim-per-order policy, this Order ID cannot be used to file another return or refund request."}
+                            </p>
+                        </div>
+                    </div>
+                )}
+
+                {/* Step 2: Return Details Form (Only shown when no active or decided claim exists) */}
+                {orderData && canSubmitClaim && (
                     <form
                         onSubmit={handleSubmitReturn}
                         className="mt-6 space-y-6 rounded-2xl border border-zinc-200 bg-white p-6"
@@ -394,10 +521,10 @@ export function ReturnsPage() {
                                         <div
                                             key={item.order_item_id}
                                             className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 ${maxReturnable === 0
-                                                ? "border-zinc-100 bg-zinc-50 opacity-55"
-                                                : isChecked
-                                                    ? "border-zinc-950 bg-[#F6F5F2]"
-                                                    : "border-zinc-200"
+                                                    ? "border-zinc-100 bg-zinc-50 opacity-55"
+                                                    : isChecked
+                                                        ? "border-zinc-950 bg-[#F6F5F2]"
+                                                        : "border-zinc-200"
                                                 }`}
                                         >
                                             <label className="flex items-center gap-3 text-xs">
@@ -466,8 +593,8 @@ export function ReturnsPage() {
                                     <label
                                         key={r}
                                         className={`flex cursor-pointer items-center gap-2.5 rounded-xl border p-3 text-xs font-semibold transition ${reason === r
-                                            ? "border-zinc-950 bg-[#F6F5F2] text-zinc-950"
-                                            : "border-zinc-200 text-zinc-700 hover:border-zinc-400"
+                                                ? "border-zinc-950 bg-[#F6F5F2] text-zinc-950"
+                                                : "border-zinc-200 text-zinc-700 hover:border-zinc-400"
                                             }`}
                                     >
                                         <input
@@ -537,8 +664,8 @@ export function ReturnsPage() {
                             <div className="mt-3 grid gap-3 sm:grid-cols-2">
                                 <label
                                     className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition ${resolutionType === "refund"
-                                        ? "border-zinc-950 bg-[#F6F5F2]"
-                                        : "border-zinc-200 hover:border-zinc-400"
+                                            ? "border-zinc-950 bg-[#F6F5F2]"
+                                            : "border-zinc-200 hover:border-zinc-400"
                                         }`}
                                 >
                                     <input
@@ -562,8 +689,8 @@ export function ReturnsPage() {
 
                                 <label
                                     className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition ${resolutionType === "exchange"
-                                        ? "border-zinc-950 bg-[#F6F5F2]"
-                                        : "border-zinc-200 hover:border-zinc-400"
+                                            ? "border-zinc-950 bg-[#F6F5F2]"
+                                            : "border-zinc-200 hover:border-zinc-400"
                                         }`}
                                 >
                                     <input

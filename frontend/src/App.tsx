@@ -4,6 +4,7 @@ import { CartProvider } from "./context/CartContext";
 import { ProtectedRoute } from "./components/layout/ProtectedRoute";
 import { LoginPage } from "./pages/auth/LoginPage";
 import { HomePage } from "./pages/storefront/HomePage";
+import { AboutUsPage } from "./pages/storefront/AboutUsPage";
 import { ProductDetailPage } from "./pages/storefront/ProductDetailPage";
 import { CartPage } from "./pages/storefront/CartPage";
 import { CheckoutPage } from "./pages/storefront/CheckoutPage";
@@ -26,6 +27,7 @@ export default function App() {
           <Routes>
             {/* Public Storefront */}
             <Route path="/" element={<HomePage />} />
+            <Route path="/about" element={<AboutUsPage />} />
             <Route
               path="/products/:productId"
               element={<ProductDetailPage />}

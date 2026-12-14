@@ -1,9 +1,12 @@
 import secrets
 from typing import Any
 from uuid import UUID
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.config import settings
 from app.core.database import get_db
 from app.dependencies.auth import get_optional_current_user, require_permission
@@ -13,12 +16,20 @@ from app.schemas.mpesa import (
     StkPushInitiateRequest,
     StkPushInitiateResponse,
 )
+from app.schemas.orders import OrderCreate
 from app.services.mpesa_service import (
+    check_and_reconcile_checkout_status,
+    initiate_checkout_stk_push,
     initiate_stk_push,
     process_stk_callback_background,
 )
 
 router = APIRouter(prefix="/payments/mpesa", tags=["M-Pesa Daraja Payments"])
+
+
+class MpesaCheckoutStkRequest(BaseModel):
+    mpesa_phone: str = Field(..., min_length=9, max_length=20)
+    order: OrderCreate
 
 
 def _verify_daraja_webhook(request: Request, token: str | None) -> None:
@@ -44,6 +55,32 @@ def _verify_daraja_webhook(request: Request, token: str | None) -> None:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Untrusted webhook source IP.",
             )
+
+
+@router.post(
+    "/checkout-stk-push",
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def trigger_checkout_stk_push(
+    payload: MpesaCheckoutStkRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict[str, Any] | None = Depends(get_optional_current_user),
+) -> dict[str, Any]:
+    created_by = current_user["user_id"] if current_user else None
+    return await initiate_checkout_stk_push(
+        db=db,
+        payload=payload.order,
+        mpesa_phone=payload.mpesa_phone,
+        created_by=created_by,
+    )
+
+
+@router.get("/checkout/{checkout_request_id}/status")
+async def get_checkout_stk_status(
+    checkout_request_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await check_and_reconcile_checkout_status(db, checkout_request_id)
 
 
 @router.post(

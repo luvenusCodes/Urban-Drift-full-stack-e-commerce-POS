@@ -5,12 +5,14 @@ from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.returns_refunds import (
     CustomerReturnSubmitRequest,
     RefundCreateRequest,
     RefundResponse,
+    ReturnCancelRequest,
     ReturnItemResponse,
     ReturnRequestCreate,
     ReturnRequestResponse,
@@ -31,6 +33,8 @@ RETURNABLE_ORDER_STATUSES = {
     "out_for_delivery",
     "completed",
 }
+
+BLOCKING_CLAIM_STATUSES = ("requested", "approved", "rejected", "completed")
 
 RETURN_WINDOW_DAYS = 7
 
@@ -84,7 +88,9 @@ def _contact_matches(order: dict[str, Any], contact: str | None) -> bool:
     return bool(order_phone and input_phone and order_phone == input_phone)
 
 
-async def _find_order_by_ref(db: AsyncSession, order_ref: str) -> dict[str, Any] | None:
+async def _find_order_by_ref(
+    db: AsyncSession, order_ref: str, for_update: bool = False
+) -> dict[str, Any] | None:
     ref = order_ref.strip()
     parsed_uuid: UUID | None = None
     try:
@@ -92,23 +98,26 @@ async def _find_order_by_ref(db: AsyncSession, order_ref: str) -> dict[str, Any]
     except ValueError:
         parsed_uuid = None
 
+    lock_sql = "FOR UPDATE" if for_update else ""
     if parsed_uuid:
         res = await db.execute(
-            text("""
+            text(f"""
                 SELECT order_id, order_number, created_by, customer_name,
                        customer_email, customer_phone, status, total_amount, placed_at AS created_at
                 FROM orders
                 WHERE order_id = :order_id
+                {lock_sql}
             """),
             {"order_id": parsed_uuid},
         )
     else:
         res = await db.execute(
-            text("""
+            text(f"""
                 SELECT order_id, order_number, created_by, customer_name,
                        customer_email, customer_phone, status, total_amount, placed_at AS created_at
                 FROM orders
                 WHERE UPPER(order_number) = UPPER(:order_number)
+                {lock_sql}
             """),
             {"order_number": ref},
         )
@@ -122,6 +131,39 @@ def _compute_days_since_purchase(created_at: datetime) -> int:
         created_at = created_at.replace(tzinfo=timezone.utc)
     delta = now - created_at
     return max(0, int(delta.total_seconds() // 86400))
+
+
+def _format_existing_claim_conflict_detail(claim_status: str) -> str:
+    if claim_status == "requested":
+        return (
+            "A return/refund claim is already pending review for this order. "
+            "You may cancel the pending request before it is reviewed, or wait for the store owner's decision."
+        )
+    return (
+        f"This order already has a {claim_status} return/refund claim. "
+        "Once a request has been reviewed (approved, rejected, or completed), the order cannot be used to file another claim."
+    )
+
+
+async def _assert_order_has_no_active_or_decided_claim(
+    db: AsyncSession, order_id: UUID
+) -> None:
+    res = await db.execute(
+        text("""
+            SELECT return_id, status
+            FROM return_requests
+            WHERE order_id = :order_id
+              AND status IN ('requested', 'approved', 'rejected', 'completed')
+            LIMIT 1
+        """),
+        {"order_id": order_id},
+    )
+    existing = res.mappings().first()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_format_existing_claim_conflict_detail(existing["status"]),
+        )
 
 
 async def lookup_order_for_customer_return(
@@ -143,14 +185,20 @@ async def lookup_order_for_customer_return(
             detail="The phone number or email entered does not match this order.",
         )
 
-    if order["status"] not in RETURNABLE_ORDER_STATUSES:
+    existing_returns = await list_returns_for_order(db, order["order_id"])
+    blocking_claim = next(
+        (r for r in existing_returns if r.status in BLOCKING_CLAIM_STATUSES),
+        None,
+    )
+
+    if order["status"] not in RETURNABLE_ORDER_STATUSES and not blocking_claim:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"This order cannot be returned because its status is '{order['status']}' (only paid orders are eligible).",
         )
 
     days_elapsed = _compute_days_since_purchase(order["created_at"])
-    if days_elapsed > RETURN_WINDOW_DAYS:
+    if days_elapsed > RETURN_WINDOW_DAYS and not blocking_claim:
         cust_name = order.get("customer_name") or "Customer"
         cust_contact = contact or order.get("customer_phone") or order.get("customer_email") or "N/A"
         alert_msg = (
@@ -201,7 +249,7 @@ async def lookup_order_for_customer_return(
                        FROM return_items ri
                        JOIN return_requests rr ON rr.return_id = ri.return_id
                        WHERE ri.order_item_id = oi.order_item_id
-                         AND rr.status <> 'rejected'
+                         AND rr.status NOT IN ('rejected', 'cancelled')
                    ), 0)::int AS already_returned
             FROM order_items oi
             WHERE oi.order_id = :order_id
@@ -209,8 +257,6 @@ async def lookup_order_for_customer_return(
         {"order_id": order["order_id"]},
     )
     items = [dict(r) for r in oi_res.mappings().all()]
-
-    existing_returns = await list_returns_for_order(db, order["order_id"])
 
     return {
         "order_id": str(order["order_id"]),
@@ -221,6 +267,8 @@ async def lookup_order_for_customer_return(
         "created_at": order["created_at"].isoformat(),
         "days_since_purchase": days_elapsed,
         "days_remaining": max(0, RETURN_WINDOW_DAYS - days_elapsed),
+        "can_submit_claim": blocking_claim is None,
+        "blocking_claim_status": blocking_claim.status if blocking_claim else None,
         "items": items,
         "existing_returns": [r.model_dump(mode="json") for r in existing_returns],
     }
@@ -232,7 +280,7 @@ async def submit_customer_return(
     actor_id: UUID | None = None,
 ) -> ReturnRequestResponse:
     await ensure_return_schema(db)
-    order = await _find_order_by_ref(db, payload.order_ref)
+    order = await _find_order_by_ref(db, payload.order_ref, for_update=True)
     if not order:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -244,6 +292,11 @@ async def submit_customer_return(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Contact phone or email does not match this order.",
         )
+
+    order_id = order["order_id"]
+
+    # Enforce 1 active/decided claim per order_id (resubmission allowed only if prior claim was cancelled)
+    await _assert_order_has_no_active_or_decided_claim(db, order_id)
 
     if order["status"] not in RETURNABLE_ORDER_STATUSES:
         raise HTTPException(
@@ -293,7 +346,6 @@ async def submit_customer_return(
             detail="The 7-day return window has been exceeded. Only in-shop processing can be done for this order.",
         )
 
-    order_id = order["order_id"]
     oi_res = await db.execute(
         text("""
             SELECT order_item_id, sku_snapshot, quantity
@@ -310,7 +362,7 @@ async def submit_customer_return(
             FROM return_items ri
             JOIN return_requests rr ON rr.return_id = ri.return_id
             WHERE rr.order_id = :order_id
-              AND rr.status <> 'rejected'
+              AND rr.status NOT IN ('rejected', 'cancelled')
             GROUP BY ri.order_item_id
         """),
         {"order_id": order_id},
@@ -351,28 +403,35 @@ async def submit_customer_return(
         or ""
     )
 
-    ret_res = await db.execute(
-        text("""
-            INSERT INTO return_requests (
-                order_id, requested_by, status, reason,
-                resolution_type, photo_url, customer_contact
-            )
-            VALUES (
-                :order_id, :requested_by, 'requested', :reason,
-                :resolution_type, :photo_url, :customer_contact
-            )
-            RETURNING return_id
-        """),
-        {
-            "order_id": order_id,
-            "requested_by": actor_id or order.get("created_by"),
-            "reason": full_reason,
-            "resolution_type": payload.resolution_type,
-            "photo_url": payload.photo_url,
-            "customer_contact": customer_contact,
-        },
-    )
-    return_id = ret_res.scalar_one()
+    try:
+        ret_res = await db.execute(
+            text("""
+                INSERT INTO return_requests (
+                    order_id, requested_by, status, reason,
+                    resolution_type, photo_url, customer_contact
+                )
+                VALUES (
+                    :order_id, :requested_by, 'requested', :reason,
+                    :resolution_type, :photo_url, :customer_contact
+                )
+                RETURNING return_id
+            """),
+            {
+                "order_id": order_id,
+                "requested_by": actor_id or order.get("created_by"),
+                "reason": full_reason,
+                "resolution_type": payload.resolution_type,
+                "photo_url": payload.photo_url,
+                "customer_contact": customer_contact,
+            },
+        )
+        return_id = ret_res.scalar_one()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A return/refund claim already exists for this order. Each order can only be claimed once.",
+        )
 
     for item in payload.items:
         cond = (
@@ -418,6 +477,104 @@ async def submit_customer_return(
         resolution_type=payload.resolution_type,
     )
 
+    detail = await get_return_detail(db, return_id)
+    assert detail is not None
+    return detail
+
+
+async def cancel_return_request(
+    db: AsyncSession,
+    return_id: UUID,
+    payload: ReturnCancelRequest,
+    actor_id: UUID | None = None,
+) -> ReturnRequestResponse:
+    await ensure_return_schema(db)
+    res = await db.execute(
+        text("""
+            SELECT rr.return_id, rr.order_id, rr.status, rr.requested_by,
+                   rr.resolution_notes,
+                   o.order_number, o.created_by, o.customer_email, o.customer_phone
+            FROM return_requests rr
+            JOIN orders o ON o.order_id = rr.order_id
+            WHERE rr.return_id = :return_id
+            FOR UPDATE OF rr
+        """),
+        {"return_id": return_id},
+    )
+    existing = res.mappings().first()
+    if not existing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Return request not found.",
+        )
+
+    if existing["status"] != "requested":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Cannot cancel a return request with status '{existing['status']}'. "
+                "Claims can only be cancelled while pending review ('requested')."
+            ),
+        )
+
+    # Verify ownership via authenticated user or matching order contact
+    if actor_id is not None:
+        owner_ids = {existing.get("requested_by"), existing.get("created_by")}
+        owner_ids.discard(None)
+        if owner_ids and actor_id not in owner_ids:
+            if not payload.contact or not _contact_matches(dict(existing), payload.contact):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You are not authorized to cancel this return request.",
+                )
+    else:
+        if not payload.contact or not payload.contact.strip():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Please provide the phone number or email on the order to cancel this request.",
+            )
+        if not _contact_matches(dict(existing), payload.contact):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="The phone number or email entered does not match this order.",
+            )
+
+    cancel_note = "Cancelled by customer before review"
+    if payload.cancellation_reason and payload.cancellation_reason.strip():
+        cancel_note = f"{cancel_note}: {payload.cancellation_reason.strip()}"
+
+    await db.execute(
+        text("""
+            UPDATE return_requests
+            SET status = 'cancelled',
+                resolution_notes = CASE
+                    WHEN resolution_notes IS NULL OR resolution_notes = '' THEN :cancel_note
+                    ELSE resolution_notes || ' | ' || :cancel_note
+                END,
+                updated_at = NOW()
+            WHERE return_id = :return_id
+        """),
+        {
+            "return_id": return_id,
+            "cancel_note": cancel_note,
+        },
+    )
+
+    await create_customer_notification(
+        db,
+        user_id=actor_id or existing.get("created_by"),
+        customer_email=existing.get("customer_email"),
+        category="return",
+        title=f"Return Cancelled - Order {existing['order_number']}",
+        message=(
+            f"Your pending return request for Order {existing['order_number']} was cancelled before review. "
+            "You may submit a new claim within the 7-day return window if needed."
+        ),
+        link_path="/returns",
+        order_number=existing["order_number"],
+    )
+
+    await db.commit()
     detail = await get_return_detail(db, return_id)
     assert detail is not None
     return detail
@@ -608,6 +765,10 @@ async def create_return_request(
     order = order_res.mappings().first()
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found.")
+
+    # Enforce 1 active/decided claim per order_id (resubmission allowed only if prior claim was cancelled)
+    await _assert_order_has_no_active_or_decided_claim(db, order_id)
+
     if order["status"] not in RETURNABLE_ORDER_STATUSES:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -630,7 +791,7 @@ async def create_return_request(
             FROM return_items ri
             JOIN return_requests rr ON rr.return_id = ri.return_id
             WHERE rr.order_id = :order_id
-              AND rr.status <> 'rejected'
+              AND rr.status NOT IN ('rejected', 'cancelled')
             GROUP BY ri.order_item_id
         """),
         {"order_id": order_id},
@@ -664,29 +825,36 @@ async def create_return_request(
     reviewed_by = actor_id if payload.auto_approve else None
     reviewed_at = datetime.now(timezone.utc) if payload.auto_approve else None
 
-    ret_res = await db.execute(
-        text("""
-            INSERT INTO return_requests (
-                order_id, requested_by, status, reason,
-                resolution_notes, reviewed_by, reviewed_at
-            )
-            VALUES (
-                :order_id, :requested_by, :status, :reason,
-                :resolution_notes, :reviewed_by, :reviewed_at
-            )
-            RETURNING return_id
-        """),
-        {
-            "order_id": order_id,
-            "requested_by": actor_id,
-            "status": initial_status,
-            "reason": payload.reason,
-            "resolution_notes": payload.resolution_notes,
-            "reviewed_by": reviewed_by,
-            "reviewed_at": reviewed_at,
-        },
-    )
-    return_id = ret_res.scalar_one()
+    try:
+        ret_res = await db.execute(
+            text("""
+                INSERT INTO return_requests (
+                    order_id, requested_by, status, reason,
+                    resolution_notes, reviewed_by, reviewed_at
+                )
+                VALUES (
+                    :order_id, :requested_by, :status, :reason,
+                    :resolution_notes, :reviewed_by, :reviewed_at
+                )
+                RETURNING return_id
+            """),
+            {
+                "order_id": order_id,
+                "requested_by": actor_id,
+                "status": initial_status,
+                "reason": payload.reason,
+                "resolution_notes": payload.resolution_notes,
+                "reviewed_by": reviewed_by,
+                "reviewed_at": reviewed_at,
+            },
+        )
+        return_id = ret_res.scalar_one()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A return/refund claim already exists for this order. Each order can only be claimed once.",
+        )
 
     restock_wanted_ids: set[UUID] = set()
     for item in payload.items:
@@ -790,6 +958,11 @@ async def review_return_request(
     existing = res.mappings().first()
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Return request not found.")
+    if existing["status"] == "cancelled":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A cancelled return request cannot be reviewed.",
+        )
     if existing["status"] == "rejected" and payload.status != "rejected":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

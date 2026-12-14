@@ -159,6 +159,16 @@ export function StorefrontNavbar({
                     >
                         New Drops
                     </a>
+                    <NavLink
+                        to="/about"
+                        className={({ isActive }) =>
+                            isActive
+                                ? "font-semibold text-zinc-950"
+                                : "transition hover:text-zinc-950"
+                        }
+                    >
+                        About Us
+                    </NavLink>
                     {isAuthenticated && (
                         <NavLink
                             to="/orders"
@@ -269,8 +279,8 @@ export function StorefrontNavbar({
                                                         handleNotificationClick(item)
                                                     }
                                                     className={`w-full px-4 py-3 text-left transition hover:bg-[#F6F5F2] ${item.is_read
-                                                            ? "bg-white"
-                                                            : "bg-blue-50/40"
+                                                        ? "bg-white"
+                                                        : "bg-blue-50/40"
                                                         }`}
                                                 >
                                                     <div className="flex items-start justify-between gap-2">

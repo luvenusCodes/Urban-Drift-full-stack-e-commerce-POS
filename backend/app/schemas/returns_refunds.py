@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-ReturnStatus = Literal["requested", "approved", "rejected", "completed"]
+ReturnStatus = Literal["requested", "approved", "rejected", "completed", "cancelled"]
 ItemCondition = Literal["sellable", "damaged"]
 RefundMethod = Literal["mpesa", "cash", "bank_transfer"]
 ReturnResolutionType = Literal["refund", "exchange"]
@@ -53,6 +53,11 @@ class CustomerReturnSubmitRequest(BaseModel):
     resolution_type: ReturnResolutionType
     photo_url: str = Field(..., min_length=10)
     items: list[ReturnItemCreate] = Field(..., min_length=1)
+
+
+class ReturnCancelRequest(BaseModel):
+    contact: str | None = Field(default=None, max_length=120)
+    cancellation_reason: str | None = Field(default=None, max_length=500)
 
 
 class ReturnReviewUpdate(BaseModel):

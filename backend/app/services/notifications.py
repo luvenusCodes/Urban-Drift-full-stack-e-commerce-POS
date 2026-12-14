@@ -1,29 +1,24 @@
 import logging
-import os
 import smtplib
 from email.message import EmailMessage
 from typing import Any
 from uuid import UUID
+
 import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
+
 logger = logging.getLogger("urbandrift.notifications")
-
-SMTP_HOST = os.getenv("SMTP_HOST", "")
-SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
-SMTP_USER = os.getenv("SMTP_USER", "")
-SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
-EMAIL_FROM = os.getenv("EMAIL_FROM", "orders@urbandrift.ke")
-OWNER_ALERT_EMAIL = os.getenv("OWNER_ALERT_EMAIL", EMAIL_FROM)
-
-AT_USERNAME = os.getenv("AT_USERNAME", "sandbox")
-AT_API_KEY = os.getenv("AT_API_KEY", "")
-AT_SENDER_ID = os.getenv("AT_SENDER_ID", "")
 
 
 def _format_kes(amount: float | int | str) -> str:
     return f"KES {int(round(float(amount))):,}"
+
+
+def _owner_alert_recipient() -> str:
+    return (settings.OWNER_ALERT_EMAIL or settings.EMAIL_FROM or "").strip()
 
 
 async def ensure_customer_notifications_schema(db: AsyncSession) -> None:
@@ -94,31 +89,151 @@ async def create_customer_notification(
     )
 
 
-def send_email(to_email: str, subject: str, body: str, html_body: str | None = None) -> None:
-    if not to_email:
+def send_email(
+    to_email: str,
+    subject: str,
+    body: str,
+    html_body: str | None = None,
+) -> None:
+    recipient = (to_email or "").strip()
+    if not recipient:
         return
 
-    if not SMTP_HOST or not SMTP_PASSWORD:
-        logger.info("[DEV EMAIL] To=%s | Subject=%s | Body=%s", to_email, subject, body)
+    sender_email = (settings.EMAIL_FROM or "").strip()
+    if not sender_email:
+        logger.warning("[EMAIL SKIPPED] EMAIL_FROM is empty. To=%s", recipient)
+        return
+
+    # 1. Brevo HTTP API (No custom domain required — works with verified Gmail/personal email on Railway)
+    brevo_key = (settings.BREVO_API_KEY or "").strip()
+    if brevo_key:
+        brevo_payload: dict[str, Any] = {
+            "sender": {"name": "Urban Drift", "email": sender_email},
+            "to": [{"email": recipient}],
+            "subject": subject,
+            "textContent": body,
+        }
+        if html_body:
+            brevo_payload["htmlContent"] = html_body
+
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(
+                    "https://api.brevo.com/v3/smtp/email",
+                    json=brevo_payload,
+                    headers={
+                        "api-key": brevo_key,
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                    },
+                )
+                if resp.status_code >= 400:
+                    logger.error(
+                        "Brevo email rejected (%s) for %s: %s",
+                        resp.status_code,
+                        recipient,
+                        resp.text,
+                    )
+                    return
+                logger.info(
+                    "Email sent via Brevo to %s (messageId=%s)",
+                    recipient,
+                    resp.json().get("messageId"),
+                )
+                return
+        except Exception as exc:
+            logger.error("Brevo HTTP request failed for %s: %s", recipient, exc)
+            return
+
+    # 2. Resend HTTP API (Requires verified custom domain for external recipients)
+    resend_key = (settings.RESEND_API_KEY or "").strip()
+    if resend_key:
+        formatted_from = (
+            sender_email
+            if "<" in sender_email
+            else f"Urban Drift <{sender_email}>"
+        )
+        payload: dict[str, Any] = {
+            "from": formatted_from,
+            "to": [recipient],
+            "subject": subject,
+            "text": body,
+        }
+        if html_body:
+            payload["html"] = html_body
+
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(
+                    "https://api.resend.com/emails",
+                    json=payload,
+                    headers={
+                        "Authorization": f"Bearer {resend_key}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                if resp.status_code >= 400:
+                    logger.error(
+                        "Resend email rejected (%s) for %s: %s",
+                        resp.status_code,
+                        recipient,
+                        resp.text,
+                    )
+                    return
+                logger.info(
+                    "Email sent via Resend to %s (id=%s)",
+                    recipient,
+                    resp.json().get("id"),
+                )
+                return
+        except Exception as exc:
+            logger.error("Resend HTTP request failed for %s: %s", recipient, exc)
+            return
+
+    # 3. Direct SMTP fallback
+    smtp_host = (settings.SMTP_HOST or "").strip()
+    smtp_password = (settings.SMTP_PASSWORD or "").strip()
+    smtp_user = (settings.SMTP_USER or "").strip()
+    smtp_port = int(settings.SMTP_PORT or 587)
+
+    if not smtp_host or not smtp_password:
+        logger.warning(
+            "[EMAIL SKIPPED - NO PROVIDER CONFIGURED] Set BREVO_API_KEY, RESEND_API_KEY, or SMTP credentials. To=%s",
+            recipient,
+        )
         return
 
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"] = f"Urban Drift <{EMAIL_FROM}>"
-    msg["To"] = to_email
+    msg["From"] = f"Urban Drift <{sender_email}>"
+    msg["To"] = recipient
     msg.set_content(body)
     if html_body:
         msg.add_alternative(html_body, subtype="html")
 
     try:
-        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
-            server.starttls()
-            if SMTP_USER:
-                server.login(SMTP_USER, SMTP_PASSWORD)
-            server.send_message(msg)
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
+                if smtp_user:
+                    server.login(smtp_user, smtp_password)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+                server.ehlo()
+                server.starttls()
+                server.ehlo()
+                if smtp_user:
+                    server.login(smtp_user, smtp_password)
+                server.send_message(msg)
+        logger.info("Email sent via SMTP (%s:%s) to %s", smtp_host, smtp_port, recipient)
     except Exception as exc:
-        logger.error("Failed to send email to %s: %s", to_email, exc)
-
+        logger.error(
+            "Failed to send SMTP email to %s via %s:%s: %s",
+            recipient,
+            smtp_host,
+            smtp_port,
+            exc,
+        )
 
 def send_sms(phone_number: str, message: str) -> None:
     if not phone_number:
@@ -128,23 +243,27 @@ def send_sms(phone_number: str, message: str) -> None:
     if not normalized.startswith("+"):
         normalized = f"+{normalized}"
 
-    if not AT_API_KEY:
+    at_api_key = (settings.AT_API_KEY or "").strip()
+    at_username = (settings.AT_USERNAME or "sandbox").strip()
+    at_sender_id = (settings.AT_SENDER_ID or "").strip()
+
+    if not at_api_key:
         logger.info("[DEV SMS] To=%s | Message=%s", normalized, message)
         return
 
     url = (
         "https://api.sandbox.africastalking.com/version1/messaging"
-        if AT_USERNAME == "sandbox"
+        if at_username == "sandbox"
         else "https://api.africastalking.com/version1/messaging"
     )
 
     payload: dict[str, str] = {
-        "username": AT_USERNAME,
+        "username": at_username,
         "to": normalized,
         "message": message,
     }
-    if AT_SENDER_ID:
-        payload["from"] = AT_SENDER_ID
+    if at_sender_id:
+        payload["from"] = at_sender_id
 
     try:
         with httpx.Client(timeout=10) as client:
@@ -152,7 +271,7 @@ def send_sms(phone_number: str, message: str) -> None:
                 url,
                 data=payload,
                 headers={
-                    "apiKey": AT_API_KEY,
+                    "apiKey": at_api_key,
                     "Accept": "application/json",
                 },
             )
@@ -337,7 +456,14 @@ def notify_order_status_update(
     order_number: str,
     new_status: str,
 ) -> None:
-    if new_status not in {"processing", "ready_for_pickup", "shipped", "out_for_delivery", "delivered", "completed"}:
+    if new_status not in {
+        "processing",
+        "ready_for_pickup",
+        "shipped",
+        "out_for_delivery",
+        "delivered",
+        "completed",
+    }:
         return
 
     status_messages = {
@@ -387,9 +513,10 @@ def notify_return_submitted(
             f"Urban Drift: Return request for Order {order_number} ({reason}) received. The owner is reviewing your request.",
         )
 
-    if OWNER_ALERT_EMAIL:
+    owner_email = _owner_alert_recipient()
+    if owner_email:
         send_email(
-            OWNER_ALERT_EMAIL,
+            owner_email,
             f"[Action Required] New Return Request - Order {order_number}",
             (
                 f"A customer submitted a return request for Order {order_number}.\n"
@@ -450,9 +577,10 @@ def notify_owner_expired_return_attempt(
     customer_contact: str,
     days_since_purchase: int,
 ) -> None:
-    if OWNER_ALERT_EMAIL:
+    owner_email = _owner_alert_recipient()
+    if owner_email:
         send_email(
-            OWNER_ALERT_EMAIL,
+            owner_email,
             f"[7-Day Window Exceeded] Return Attempt - Order {order_number}",
             (
                 f"Tag: 7-Day Window Exceeded\n"

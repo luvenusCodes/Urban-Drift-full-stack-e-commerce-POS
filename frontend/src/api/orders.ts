@@ -35,11 +35,36 @@ export interface MpesaStkPushResponse {
     status?: string;
 }
 
+export interface MpesaCheckoutStkInitiateResponse {
+    checkout_request_id: string;
+    merchant_request_id?: string | null;
+    phone_number: string;
+    amount: number;
+    status: "pending";
+    customer_message: string;
+}
+
+export interface MpesaCheckoutStatusResponse {
+    checkout_request_id: string;
+    status: "pending" | "paid" | "cancelled" | "failed";
+    order_id: string | null;
+    order_number: string | null;
+    mpesa_receipt_number: string | null;
+    result_desc: string;
+}
+
 export interface ReturnItemPayload {
     order_item_id: string;
     quantity_returned: number;
     item_condition: "unopened" | "like_new" | "damaged";
 }
+
+export type ReturnStatus =
+    | "requested"
+    | "approved"
+    | "rejected"
+    | "completed"
+    | "cancelled";
 
 export interface CreateReturnPayload {
     items: ReturnItemPayload[];
@@ -82,8 +107,40 @@ export async function validatePromoCode(
 
 export async function createOrder(payload: CreateOrderPayload): Promise<Order> {
     const { data } = await apiClient.post<Order>("/orders", payload);
-    if (payload.customer_email) localStorage.setItem("ud_guest_email",
-        payload.customer_email.trim().toLowerCase()
+    if (payload.customer_email) {
+        localStorage.setItem(
+            "ud_guest_email",
+            payload.customer_email.trim().toLowerCase()
+        );
+    }
+    return data;
+}
+
+export async function initiateMpesaCheckoutStkPush(
+    mpesaPhone: string,
+    orderPayload: CreateOrderPayload
+): Promise<MpesaCheckoutStkInitiateResponse> {
+    const { data } = await apiClient.post<MpesaCheckoutStkInitiateResponse>(
+        "/payments/mpesa/checkout-stk-push",
+        {
+            mpesa_phone: mpesaPhone,
+            order: orderPayload,
+        }
+    );
+    if (orderPayload.customer_email) {
+        localStorage.setItem(
+            "ud_guest_email",
+            orderPayload.customer_email.trim().toLowerCase()
+        );
+    }
+    return data;
+}
+
+export async function getMpesaCheckoutStatus(
+    checkoutRequestId: string
+): Promise<MpesaCheckoutStatusResponse> {
+    const { data } = await apiClient.get<MpesaCheckoutStatusResponse>(
+        `/payments/mpesa/checkout/${encodeURIComponent(checkoutRequestId)}/status`
     );
     return data;
 }
@@ -150,7 +207,7 @@ export interface CustomerReturnSummary {
     return_id: string;
     order_id: string;
     order_number: string;
-    status: "requested" | "approved" | "rejected" | "completed";
+    status: ReturnStatus;
     reason: string;
     resolution_type: "refund" | "exchange";
     photo_url?: string | null;
@@ -167,8 +224,17 @@ export interface CustomerReturnLookupResponse {
     created_at: string;
     days_since_purchase: number;
     days_remaining: number;
+    can_submit_claim: boolean;
+    blocking_claim_status: ReturnStatus | null;
     items: CustomerReturnLookupItem[];
-    existing_returns: CustomerReturnSummary[];
+    existing_returns: Array<{
+        return_id: string;
+        status: ReturnStatus;
+        reason: string;
+        resolution_type: "refund" | "exchange";
+        resolution_notes?: string | null;
+        created_at: string;
+    }>;
 }
 
 export async function lookupOrderForReturn(
@@ -203,6 +269,17 @@ export async function submitCustomerReturn(payload: {
 }): Promise<CustomerReturnSummary> {
     const { data } = await apiClient.post<CustomerReturnSummary>(
         "/returns/customer-submit",
+        payload
+    );
+    return data;
+}
+
+export async function cancelCustomerReturn(
+    returnId: string,
+    payload: { contact?: string; cancellation_reason?: string }
+): Promise<CustomerReturnSummary> {
+    const { data } = await apiClient.post<CustomerReturnSummary>(
+        `/returns/${returnId}/cancel`,
         payload
     );
     return data;

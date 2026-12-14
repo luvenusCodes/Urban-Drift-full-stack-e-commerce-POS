@@ -1,14 +1,18 @@
+import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_FLOOR
-
+import logging
 import re
 import secrets
-
 from typing import Any
 from uuid import UUID
+
 from fastapi import HTTPException, status
+import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
 from app.schemas.orders import (
     DeliveryResponse,
     DeliveryUpdate,
@@ -26,11 +30,182 @@ from app.services.notifications import (
     notify_order_status_update,
 )
 
+logger = logging.getLogger(__name__)
+
+MPESA_RECEIPT_REGEX = re.compile(r"^[A-Z0-9]{10}$")
+
 
 def _generate_order_number() -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
     suffix = secrets.token_hex(3).upper()
     return f"UD-{stamp}-{suffix}"
+
+
+async def _verify_mpesa_till_receipt(
+    db: AsyncSession,
+    receipt_code: str,
+    expected_amount: Decimal,
+) -> None:
+    """
+    System-level anti-fraud verification for M-Pesa Till transaction codes:
+    1. Validates strict 10-character Safaricom receipt structure.
+    2. Checks local C2B Till confirmation logs (if configured).
+    3. Queries Safaricom Daraja Transaction Status API when initiator credentials are set.
+    """
+    if not MPESA_RECEIPT_REGEX.fullmatch(receipt_code):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid M-Pesa transaction code format. Enter the exact 10-character Safaricom code (e.g., SL89K2M1P0).",
+        )
+
+    # Check if a C2B Till confirmation table exists and has this receipt
+    c2b_table_res = await db.execute(
+        text("SELECT to_regclass('public.mpesa_c2b_transactions')")
+    )
+    if c2b_table_res.scalar_one() is not None:
+        c2b_res = await db.execute(
+            text("""
+                SELECT trans_id, trans_amount
+                FROM mpesa_c2b_transactions
+                WHERE UPPER(TRIM(trans_id)) = :code
+                LIMIT 1
+            """),
+            {"code": receipt_code},
+        )
+        c2b_row = c2b_res.mappings().first()
+        if not c2b_row:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"M-Pesa Till transaction code '{receipt_code}' has not been received by the business Till.",
+            )
+        if Decimal(str(c2b_row["trans_amount"])) < expected_amount:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"M-Pesa Till amount (KES {c2b_row['trans_amount']}) is less than "
+                    f"the order total (KES {expected_amount})."
+                ),
+            )
+        return
+
+    # Query Safaricom Daraja Transaction Status API if initiator credentials are configured
+    initiator = (settings.MPESA_INITIATOR_NAME or "").strip()
+    sec_cred = (settings.MPESA_SECURITY_CREDENTIAL or "").strip()
+    result_url = (settings.MPESA_RESULT_URL or settings.MPESA_CALLBACK_URL or "").strip()
+    timeout_url = (
+        settings.MPESA_QUEUE_TIMEOUT_URL or settings.MPESA_CALLBACK_URL or ""
+    ).strip()
+
+    if (
+        initiator
+        and sec_cred
+        and result_url
+        and settings.MPESA_CONSUMER_KEY
+        and settings.MPESA_CONSUMER_SECRET
+    ):
+        await db.execute(
+            text("""
+                CREATE TABLE IF NOT EXISTS mpesa_tx_status_checks (
+                    conversation_id VARCHAR(120) PRIMARY KEY,
+                    receipt_code VARCHAR(32) NOT NULL,
+                    status VARCHAR(30) NOT NULL DEFAULT 'pending',
+                    result_code INT,
+                    result_desc TEXT,
+                    amount NUMERIC(12, 2),
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+        )
+
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            oauth_url = f"{settings.mpesa_base_url}/oauth/v1/generate?grant_type=client_credentials"
+            oauth_resp = await client.get(
+                oauth_url,
+                auth=(settings.MPESA_CONSUMER_KEY, settings.MPESA_CONSUMER_SECRET),
+            )
+            if oauth_resp.status_code != 200:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Unable to authenticate with Safaricom Daraja to verify M-Pesa Till code.",
+                )
+            token = oauth_resp.json()["access_token"]
+
+            query_url = f"{settings.mpesa_base_url}/mpesa/transactionstatus/v1/query"
+            query_payload = {
+                "Initiator": initiator,
+                "SecurityCredential": sec_cred,
+                "CommandID": "TransactionStatusQuery",
+                "TransactionID": receipt_code,
+                "PartyA": settings.MPESA_SHORTCODE,
+                "IdentifierType": "4",
+                "ResultURL": result_url,
+                "QueueTimeOutURL": timeout_url,
+                "Remarks": f"Verify {receipt_code}",
+                "Occasion": "POS",
+            }
+            q_resp = await client.post(
+                query_url,
+                json=query_payload,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if q_resp.status_code != 200:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Safaricom could not verify M-Pesa Till code '{receipt_code}'.",
+                )
+
+            q_data = q_resp.json()
+            if str(q_data.get("ResponseCode")) != "0":
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=q_data.get(
+                        "ResponseDescription",
+                        f"M-Pesa Till code '{receipt_code}' could not be verified.",
+                    ),
+                )
+
+            conv_id = q_data.get("ConversationID") or q_data.get(
+                "OriginatorConversationID"
+            )
+            if conv_id:
+                await db.execute(
+                    text("""
+                        INSERT INTO mpesa_tx_status_checks (conversation_id, receipt_code, status)
+                        VALUES (:cid, :code, 'pending')
+                        ON CONFLICT (conversation_id) DO NOTHING
+                    """),
+                    {"cid": conv_id, "code": receipt_code},
+                )
+                await db.flush()
+
+                # Poll briefly for Daraja's async ResultURL callback
+                for _ in range(6):
+                    await asyncio.sleep(1.5)
+                    chk_res = await db.execute(
+                        text("""
+                            SELECT status, result_code, result_desc, amount
+                            FROM mpesa_tx_status_checks
+                            WHERE conversation_id = :cid
+                        """),
+                        {"cid": conv_id},
+                    )
+                    chk = chk_res.mappings().first()
+                    if chk and chk["status"] != "pending":
+                        if chk["status"] != "completed" or int(chk["result_code"] or -1) != 0:
+                            raise HTTPException(
+                                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail=chk["result_desc"]
+                                or f"M-Pesa code '{receipt_code}' is invalid or failed.",
+                            )
+                        if chk["amount"] is not None and Decimal(str(chk["amount"])) < expected_amount:
+                            raise HTTPException(
+                                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail=(
+                                    f"Verified M-Pesa amount (KES {chk['amount']}) is less than "
+                                    f"the required total (KES {expected_amount})."
+                                ),
+                            )
+                        return
 
 
 async def deduct_inventory_for_order(db: AsyncSession, order_id: UUID) -> None:
@@ -90,14 +265,14 @@ async def create_order_atomic(
     payload: OrderCreate,
     created_by: UUID | None,
 ) -> OrderResponse:
-    # Aggregate requested quantities per variant_id in case duplicate lines are passed
     qty_by_variant: dict[UUID, int] = {}
     for item in payload.items:
-        qty_by_variant[item.variant_id] = qty_by_variant.get(item.variant_id, 0) + item.quantity
+        qty_by_variant[item.variant_id] = (
+            qty_by_variant.get(item.variant_id, 0) + item.quantity
+        )
 
     variant_ids = list(qty_by_variant.keys())
 
-    # 1. Fetch variant & product snapshots
     var_res = await db.execute(
         text("""
             SELECT pv.variant_id, pv.sku, pv.variant_name, pv.is_active,
@@ -126,7 +301,6 @@ async def create_order_atomic(
                 detail=f"Variant {v['sku']} is not currently active for sale.",
             )
 
-    # 2. Verify available stock without deducting yet (stock is deducted only once status = 'paid')
     stock_res = await db.execute(
         text("""
             SELECT variant_id, COALESCE(SUM(remaining_quantity), 0) AS total_avail
@@ -150,7 +324,6 @@ async def create_order_atomic(
                 detail=f"Insufficient stock for SKU {sku}: requested {needed_qty}, available {total_avail}.",
             )
 
-    # 3. Compute subtotal & line snapshots
     subtotal = Decimal(0)
     line_records: list[dict[str, Any]] = []
     for vid, qty in qty_by_variant.items():
@@ -170,7 +343,6 @@ async def create_order_atomic(
             }
         )
 
-    # 3b. Lock & validate promo_code if provided
     promo_row: dict[str, Any] | None = None
     promo_discount = Decimal(0)
 
@@ -197,16 +369,26 @@ async def create_order_atomic(
         promo_row = dict(found)
 
         if not promo_row["is_active"]:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Promotion is inactive.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Promotion is inactive."
+            )
         if promo_row["not_started"]:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Promotion has not started yet.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Promotion has not started yet.",
+            )
         if promo_row["expired"]:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Promotion has expired.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Promotion has expired."
+            )
         if (
             promo_row["max_uses_total"] is not None
             and promo_row["current_uses"] >= promo_row["max_uses_total"]
         ):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Promotion usage limit reached.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Promotion usage limit reached.",
+            )
         if subtotal < promo_row["min_order_amount"]:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -255,7 +437,9 @@ async def create_order_atomic(
                 detail="Calculated promotion discount is zero for this order subtotal.",
             )
 
-    manual_discount = Decimal(0) if promo_row is not None else Decimal(payload.discount_amount)
+    manual_discount = (
+        Decimal(0) if promo_row is not None else Decimal(payload.discount_amount)
+    )
     discount = manual_discount + promo_discount
     delivery_fee = Decimal(payload.delivery_fee)
     total_amount = (subtotal - discount) + delivery_fee
@@ -265,7 +449,6 @@ async def create_order_atomic(
             detail="Total discount cannot exceed subtotal_amount + delivery_fee.",
         )
 
-    # 4. Insert order header
     order_number = _generate_order_number()
     order_res = await db.execute(
         text("""
@@ -305,7 +488,6 @@ async def create_order_atomic(
     order_row = dict(order_res.mappings().one())
     order_id = order_row["order_id"]
 
-    # 4b. Persist order_promotions snapshot & increment promotion usage counter
     applied_promotion: OrderPromotionResponse | None = None
     if promo_row is not None:
         op_res = await db.execute(
@@ -338,7 +520,6 @@ async def create_order_atomic(
             {"promotion_id": promo_row["promotion_id"]},
         )
 
-    # 5. Insert order_items snapshots
     created_items: list[OrderItemResponse] = []
     for line in line_records:
         item_res = await db.execute(
@@ -359,8 +540,9 @@ async def create_order_atomic(
         )
         created_items.append(OrderItemResponse(**dict(item_res.mappings().one())))
 
-    # 6. Insert initial delivery tracking record
-    del_status = "arranged" if payload.handoff_method == "shop_pickup" else "pending_outreach"
+    del_status = (
+        "arranged" if payload.handoff_method == "shop_pickup" else "pending_outreach"
+    )
     del_res = await db.execute(
         text("""
             INSERT INTO deliveries (
@@ -383,10 +565,11 @@ async def create_order_atomic(
     )
     delivery = DeliveryResponse(**dict(del_res.mappings().one()))
 
-    # 6b. Auto-mark zero-total orders as paid and deduct FIFO inventory immediately
     if total_amount == Decimal(0):
         await db.execute(
-            text("UPDATE orders SET status = 'paid', updated_at = NOW() WHERE order_id = :order_id"),
+            text(
+                "UPDATE orders SET status = 'paid', updated_at = NOW() WHERE order_id = :order_id"
+            ),
             {"order_id": order_id},
         )
         order_row["status"] = "paid"
@@ -493,7 +676,9 @@ async def get_order_detail(db: AsyncSession, order_id: UUID) -> OrderResponse | 
         {"order_id": order_id},
     )
     promo_row = promo_res.mappings().first()
-    applied_promotion = OrderPromotionResponse(**dict(promo_row)) if promo_row else None
+    applied_promotion = (
+        OrderPromotionResponse(**dict(promo_row)) if promo_row else None
+    )
 
     return OrderResponse(
         **dict(order_row),
@@ -522,7 +707,9 @@ async def record_order_payment(
     )
     order_row = order_res.mappings().first()
     if not order_row:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Order not found."
+        )
 
     cleaned_ref = (payload.external_reference or "").strip().upper() or None
 
@@ -532,11 +719,13 @@ async def record_order_payment(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="M-Pesa Till transaction code is compulsory.",
             )
-        if not re.fullmatch(r"[A-Z0-9]{10}", cleaned_ref):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Invalid M-Pesa transaction code format. Enter the exact 10-character Safaricom code (e.g., SL89K2M1P0).",
-            )
+
+        # System-level format + Daraja/C2B Till receipt verification
+        await _verify_mpesa_till_receipt(
+            db,
+            receipt_code=cleaned_ref,
+            expected_amount=Decimal(payload.amount),
+        )
 
         dup_res = await db.execute(
             text("""
@@ -585,7 +774,6 @@ async def record_order_payment(
     order_became_paid = False
     total_paid = Decimal(0)
 
-    # Promote order to paid and deduct FIFO stock once completed payments cover total_amount
     if payload.status == "completed" and order_row["status"] == "pending_payment":
         sum_res = await db.execute(
             text("""
@@ -599,7 +787,9 @@ async def record_order_payment(
         if total_paid >= order_row["total_amount"]:
             order_became_paid = True
             await db.execute(
-                text("UPDATE orders SET status = 'paid', updated_at = NOW() WHERE order_id = :order_id"),
+                text(
+                    "UPDATE orders SET status = 'paid', updated_at = NOW() WHERE order_id = :order_id"
+                ),
                 {"order_id": order_id},
             )
             await deduct_inventory_for_order(db, order_id)
@@ -621,7 +811,9 @@ async def record_order_payment(
 
     await db.commit()
 
-    if order_became_paid and (order_row["customer_email"] or order_row["customer_phone"]):
+    if order_became_paid and (
+        order_row["customer_email"] or order_row["customer_phone"]
+    ):
         notify_mpesa_receipt(
             customer_email=order_row["customer_email"] or "",
             customer_phone=order_row["customer_phone"],
@@ -645,7 +837,9 @@ async def update_order_delivery(
     )
     existing = del_res.mappings().first()
     if not existing:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Delivery record not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Delivery record not found."
+        )
 
     order_res = await db.execute(
         text("""
@@ -691,7 +885,11 @@ async def update_order_delivery(
             "status": payload.status,
             "handoff_method": payload.handoff_method,
             "courier_or_rider_details": payload.courier_or_rider_details,
-            "agreed_fee": Decimal(payload.agreed_fee) if payload.agreed_fee is not None else None,
+            "agreed_fee": (
+                Decimal(payload.agreed_fee)
+                if payload.agreed_fee is not None
+                else None
+            ),
             "outreach_notes": payload.outreach_notes,
             "managed_by": managed_by,
             "dispatched_at": dispatched_at,
@@ -700,10 +898,11 @@ async def update_order_delivery(
     )
     updated = DeliveryResponse(**dict(upd_res.mappings().one()))
 
-    # Sync parent order fulfillment status and create in-app notification when dispatched or delivered
     if payload.status == "dispatched":
         await db.execute(
-            text("UPDATE orders SET status = 'out_for_delivery', updated_at = NOW() WHERE order_id = :order_id"),
+            text(
+                "UPDATE orders SET status = 'out_for_delivery', updated_at = NOW() WHERE order_id = :order_id"
+            ),
             {"order_id": order_id},
         )
         if order_row:
@@ -719,7 +918,9 @@ async def update_order_delivery(
             )
     elif payload.status == "delivered":
         await db.execute(
-            text("UPDATE orders SET status = 'completed', updated_at = NOW() WHERE order_id = :order_id"),
+            text(
+                "UPDATE orders SET status = 'completed', updated_at = NOW() WHERE order_id = :order_id"
+            ),
             {"order_id": order_id},
         )
         if order_row:

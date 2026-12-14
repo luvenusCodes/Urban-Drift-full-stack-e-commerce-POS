@@ -17,6 +17,7 @@ import {
 import {
     fetchAdminProducts,
     recordManualOrderPayment,
+    updateOrderStatus,
     type PosPaymentMethod,
 } from "../../api/admin";
 import { formatKES } from "../../api/catalogue";
@@ -78,7 +79,6 @@ export function PosCheckoutPage() {
 
     const [paymentMethod, setPaymentMethod] = useState<PosPaymentMethod>("cash");
     const [externalRef, setExternalRef] = useState("");
-    const [tillVerified, setTillVerified] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [completedOrder, setCompletedOrder] = useState<{
@@ -158,7 +158,6 @@ export function PosCheckoutPage() {
             return;
         }
 
-        // Pre-select the first variant that still has available stock not yet maxed out in cart
         const firstAvailable =
             group.activeVariants.find((v) => {
                 const inCart =
@@ -310,6 +309,14 @@ export function PosCheckoutPage() {
         e.preventDefault();
         if (cart.length === 0) return;
 
+        if (
+            paymentMethod === "bank_transfer" ||
+            (paymentMethod as string) === "airtel_money"
+        ) {
+            setError("Service currently unavailable for the selected payment method.");
+            return;
+        }
+
         const cleanName = customerName.trim() || "Walk-in Customer";
         const normalizedPhone = customerPhone.trim()
             ? normalizeKenyanPhone(customerPhone)
@@ -337,17 +344,12 @@ export function PosCheckoutPage() {
                 );
                 return;
             }
-            if (!tillVerified) {
-                setError(
-                    "Please confirm that you have verified the M-Pesa Till payment message on the business phone."
-                );
-                return;
-            }
         }
 
         setSubmitting(true);
         setError(null);
         setCompletedOrder(null);
+        let createdOrder: Order | null = null;
         try {
             const order = await createOrder({
                 channel: "in_store",
@@ -367,6 +369,7 @@ export function PosCheckoutPage() {
                     quantity: line.quantity,
                 })),
             });
+            createdOrder = order;
 
             const backendTotal = Math.round(
                 Number(order.total_amount ?? totalPayable)
@@ -396,12 +399,18 @@ export function PosCheckoutPage() {
             setPromoInput("");
             setAppliedPromo(null);
             setExternalRef("");
-            setTillVerified(false);
             setCustomerName("Walk-in Customer");
             setCustomerPhone("");
             setCustomerEmail("");
             await loadCatalog();
         } catch (err) {
+            if (createdOrder) {
+                try {
+                    await updateOrderStatus(createdOrder.order_id, "cancelled");
+                } catch {
+                    // Best-effort cleanup if payment verification rejected the transaction code
+                }
+            }
             setError(
                 err instanceof Error ? err.message : "Failed to complete POS sale."
             );
@@ -441,7 +450,7 @@ export function PosCheckoutPage() {
                         </h1>
                         <p className="mt-1 text-xs text-zinc-500">
                             Select an item to choose size/variant, apply discounts, and settle
-                            cash, M-Pesa, or bank transfers with atomic FIFO stock deduction.
+                            cash or M-Pesa payments with atomic FIFO stock deduction.
                         </p>
                     </div>
                 </div>
@@ -464,8 +473,8 @@ export function PosCheckoutPage() {
                                         : `Settled via ${completedOrder.method
                                             .replace("_", " ")
                                             .toUpperCase()}${completedOrder.reference
-                                            ? ` (Ref: ${completedOrder.reference})`
-                                            : ""
+                                                ? ` (Verified Ref: ${completedOrder.reference})`
+                                                : ""
                                         } · FIFO inventory deducted.`}
                                 </p>
                             </div>
@@ -535,8 +544,8 @@ export function PosCheckoutPage() {
                                             disabled={totalStock <= 0}
                                             onClick={() => openVariantPicker(group)}
                                             className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition ${totalStock <= 0
-                                                    ? "cursor-not-allowed border-zinc-200/60 bg-zinc-50 opacity-55"
-                                                    : "border-zinc-200/80 bg-white shadow-2xs hover:border-[#3B5BFD]"
+                                                ? "cursor-not-allowed border-zinc-200/60 bg-zinc-50 opacity-55"
+                                                : "border-zinc-200/80 bg-white shadow-2xs hover:border-[#3B5BFD]"
                                                 }`}
                                         >
                                             <div className="flex items-start gap-3">
@@ -563,10 +572,10 @@ export function PosCheckoutPage() {
                                                         </span>
                                                         <span
                                                             className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${totalStock <= 0
-                                                                    ? "bg-red-100 text-red-700"
-                                                                    : totalStock <= 3
-                                                                        ? "bg-amber-100 text-amber-800"
-                                                                        : "bg-emerald-100 text-emerald-700"
+                                                                ? "bg-red-100 text-red-700"
+                                                                : totalStock <= 3
+                                                                    ? "bg-amber-100 text-amber-800"
+                                                                    : "bg-emerald-100 text-emerald-700"
                                                                 }`}
                                                         >
                                                             {totalStock <= 0
@@ -786,35 +795,69 @@ export function PosCheckoutPage() {
                                 </label>
                                 <div className="mt-2 grid grid-cols-2 gap-2">
                                     {[
-                                        { id: "cash", label: "Cash", icon: Banknote },
+                                        {
+                                            id: "cash",
+                                            label: "Cash",
+                                            icon: Banknote,
+                                            disabled: false,
+                                        },
                                         {
                                             id: "mpesa_till",
                                             label: "M-Pesa Till",
                                             icon: Smartphone,
+                                            disabled: false,
                                         },
                                         {
                                             id: "mpesa_stk",
                                             label: "M-Pesa STK",
                                             icon: Smartphone,
+                                            disabled: false,
+                                        },
+                                        {
+                                            id: "airtel_money",
+                                            label: "Airtel Money",
+                                            icon: Smartphone,
+                                            disabled: true,
                                         },
                                         {
                                             id: "bank_transfer",
                                             label: "Bank / Card",
                                             icon: Building2,
+                                            disabled: true,
                                         },
                                     ].map((opt) => {
                                         const Icon = opt.icon;
+                                        if (opt.disabled) {
+                                            return (
+                                                <button
+                                                    key={opt.id}
+                                                    type="button"
+                                                    disabled
+                                                    aria-disabled="true"
+                                                    className="flex cursor-not-allowed select-none flex-col items-start gap-1 rounded-xl border border-zinc-200 bg-zinc-50/80 px-3 py-2 text-left opacity-65"
+                                                >
+                                                    <span className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-600">
+                                                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                                                        {opt.label}
+                                                    </span>
+                                                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold leading-tight text-red-600">
+                                                        <AlertCircle className="h-3 w-3 shrink-0" />
+                                                        Service currently unavailable
+                                                    </span>
+                                                </button>
+                                            );
+                                        }
+
                                         return (
                                             <button
                                                 key={opt.id}
                                                 type="button"
-                                                onClick={() => {
-                                                    setPaymentMethod(opt.id as PosPaymentMethod);
-                                                    setTillVerified(false);
-                                                }}
+                                                onClick={() =>
+                                                    setPaymentMethod(opt.id as PosPaymentMethod)
+                                                }
                                                 className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${paymentMethod === opt.id
-                                                        ? "border-[#3B5BFD] bg-[#3B5BFD] text-white"
-                                                        : "border-zinc-200 bg-[#F4F5F9] text-zinc-700 hover:bg-zinc-100"
+                                                    ? "border-[#3B5BFD] bg-[#3B5BFD] text-white"
+                                                    : "border-zinc-200 bg-[#F4F5F9] text-zinc-700 hover:bg-zinc-100"
                                                     }`}
                                             >
                                                 <Icon className="h-3.5 w-3.5" />
@@ -825,7 +868,7 @@ export function PosCheckoutPage() {
                                 </div>
 
                                 {paymentMethod === "mpesa_till" && (
-                                    <div className="mt-3 space-y-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+                                    <div className="mt-3 space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
                                         <div>
                                             <label className="block text-[11px] font-bold text-zinc-800">
                                                 M-Pesa Till Transaction Code *
@@ -845,46 +888,17 @@ export function PosCheckoutPage() {
                                                 placeholder="e.g., SL89K2M1P0 (10 chars)"
                                                 className="mt-1 w-full rounded-xl border border-zinc-300 bg-white px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wider text-zinc-950 focus:border-[#3B5BFD] focus:outline-none"
                                             />
-                                            <p className="mt-1 text-[10px] text-zinc-500">
-                                                System verifies format (10 alphanumeric chars) &amp;
-                                                blocks duplicate/reused M-Pesa codes.
-                                            </p>
                                         </div>
-
-                                        <label className="flex cursor-pointer items-start gap-2 text-[11px] font-semibold text-zinc-800">
-                                            <input
-                                                type="checkbox"
-                                                required
-                                                checked={tillVerified}
-                                                onChange={(e) =>
-                                                    setTillVerified(e.target.checked)
-                                                }
-                                                className="mt-0.5 h-3.5 w-3.5 rounded border-zinc-300 accent-[#3B5BFD]"
-                                            />
-                                            <span className="inline-flex items-center gap-1">
-                                                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
-                                                I confirm the M-Pesa Till message for{" "}
-                                                <strong>{formatKES(totalPayable)}</strong> was
-                                                received on the shop phone.
+                                        <p className="flex items-start gap-1.5 text-[11px] font-medium text-emerald-900">
+                                            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                                            <span>
+                                                System automatically validates the 10-character
+                                                Safaricom transaction code, blocks duplicate receipts,
+                                                and verifies payment for{" "}
+                                                <strong>{formatKES(totalPayable)}</strong> before
+                                                completing the sale.
                                             </span>
-                                        </label>
-                                    </div>
-                                )}
-
-                                {paymentMethod === "bank_transfer" && (
-                                    <div className="mt-3">
-                                        <label className="block text-[11px] font-semibold text-zinc-600">
-                                            Bank / Card Reference Code (Optional)
-                                        </label>
-                                        <input
-                                            type="text"
-                                            value={externalRef}
-                                            onChange={(e) =>
-                                                setExternalRef(e.target.value.toUpperCase())
-                                            }
-                                            placeholder="e.g., TXN982341"
-                                            className="mt-1 w-full rounded-xl border border-zinc-200 bg-[#F4F5F9] px-3 py-1.5 font-mono text-xs uppercase text-zinc-900 focus:border-[#3B5BFD] focus:bg-white focus:outline-none"
-                                        />
+                                        </p>
                                     </div>
                                 )}
                             </div>
@@ -915,8 +929,12 @@ export function PosCheckoutPage() {
                                 className="mt-4 w-full rounded-xl bg-[#3B5BFD] py-3 text-xs font-extrabold uppercase tracking-wider text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
                             >
                                 {submitting
-                                    ? "Recording Sale..."
-                                    : `Complete POS Sale (${formatKES(totalPayable)})`}
+                                    ? paymentMethod === "mpesa_till"
+                                        ? "Verifying M-Pesa Code..."
+                                        : "Recording Sale..."
+                                    : paymentMethod === "mpesa_till"
+                                        ? `Verify Code & Complete Sale (${formatKES(totalPayable)})`
+                                        : `Complete POS Sale (${formatKES(totalPayable)})`}
                             </button>
                         </div>
                     </form>
@@ -1016,10 +1034,10 @@ export function PosCheckoutPage() {
                                                     setPickerError(null);
                                                 }}
                                                 className={`flex flex-col justify-between rounded-xl border p-3 text-left transition ${remaining <= 0
-                                                        ? "cursor-not-allowed border-zinc-200/70 bg-zinc-50 opacity-50"
-                                                        : isSelected
-                                                            ? "border-[#3B5BFD] bg-blue-50/40 ring-1 ring-[#3B5BFD]"
-                                                            : "border-zinc-200 bg-white hover:border-zinc-400"
+                                                    ? "cursor-not-allowed border-zinc-200/70 bg-zinc-50 opacity-50"
+                                                    : isSelected
+                                                        ? "border-[#3B5BFD] bg-blue-50/40 ring-1 ring-[#3B5BFD]"
+                                                        : "border-zinc-200 bg-white hover:border-zinc-400"
                                                     }`}
                                             >
                                                 <div className="flex items-center justify-between gap-2">
@@ -1036,10 +1054,10 @@ export function PosCheckoutPage() {
                                                     </span>
                                                     <span
                                                         className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${remaining <= 0
-                                                                ? "bg-red-100 text-red-700"
-                                                                : remaining <= 3
-                                                                    ? "bg-amber-100 text-amber-800"
-                                                                    : "bg-emerald-100 text-emerald-700"
+                                                            ? "bg-red-100 text-red-700"
+                                                            : remaining <= 3
+                                                                ? "bg-amber-100 text-amber-800"
+                                                                : "bg-emerald-100 text-emerald-700"
                                                             }`}
                                                     >
                                                         {remaining <= 0
