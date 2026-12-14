@@ -1,8 +1,11 @@
+import logging
 from typing import Any
 from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import verify_password
+
+logger = logging.getLogger(__name__)
 
 
 async def log_login_attempt(
@@ -33,18 +36,27 @@ async def log_login_attempt(
             :user_agent
         )
     """)
-    await db.execute(
-        query,
-        {
-            "user_id": user_id,
-            "attempted_email": attempted_email.strip().lower(),
-            "outcome": outcome,
-            "failure_reason": failure_reason,
-            "ip_address": ip_address,
-            "user_agent": user_agent,
-        },
-    )
-    await db.commit()
+    try:
+        async with db.begin_nested():
+            await db.execute(
+                query,
+                {
+                    "user_id": user_id,
+                    "attempted_email": attempted_email.strip().lower(),
+                    "outcome": outcome,
+                    "failure_reason": failure_reason,
+                    "ip_address": ip_address,
+                    "user_agent": user_agent,
+                },
+            )
+        await db.commit()
+    except Exception as exc:
+        logger.warning(
+            "Failed to record login_history (email=%s, outcome=%s): %s",
+            attempted_email,
+            outcome,
+            exc,
+        )
 
 
 async def authenticate_user(
@@ -73,7 +85,7 @@ async def authenticate_user(
             db,
             attempted_email=normalized_email,
             user_id=None,
-            outcome="failure",
+            outcome="invalid_credentials",
             failure_reason="user_not_found",
             ip_address=ip_address,
             user_agent=user_agent,
@@ -81,12 +93,18 @@ async def authenticate_user(
         return None
 
     if user["status"] != "active":
+        status_value = (user["status"] or "").lower()
+        outcome = (
+            "account_suspended"
+            if status_value == "suspended"
+            else "account_deactivated"
+        )
         await log_login_attempt(
             db,
             attempted_email=normalized_email,
             user_id=user["user_id"],
-            outcome="failure",
-            failure_reason=f"account_{user['status']}",
+            outcome=outcome,
+            failure_reason=f"account_{status_value}",
             ip_address=ip_address,
             user_agent=user_agent,
         )
@@ -97,7 +115,7 @@ async def authenticate_user(
             db,
             attempted_email=normalized_email,
             user_id=user["user_id"],
-            outcome="failure",
+            outcome="invalid_credentials",
             failure_reason="invalid_password",
             ip_address=ip_address,
             user_agent=user_agent,

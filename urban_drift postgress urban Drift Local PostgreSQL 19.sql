@@ -154,7 +154,7 @@ CREATE TABLE login_history (
 	CHECK (attempted_email = LOWER(attempted_email)),
 	outcome VARCHAR(30) NOT NULL
 	CHECK (outcome IN ('success', 'invalid_credentials', 'account_suspended',
-		'account_deactivated', 'mfa_failed')),
+		'account_deactivated', 'mfa_failed', 'failure')),
 	failure_reason VARCHAR(100) NULL,
 	ip_address INET NULL,
 	user_agent TEXT NULL,
@@ -1245,3 +1245,10 @@ ON public.return_requests (order_id)
 WHERE status IN ('requested', 'approved', 'rejected', 'completed');
 
 COMMIT;
+
+ALTER TABLE login_history
+DROP CONSTRAINT IF EXISTS login_history_outcome_check;
+
+ALTER TABLE login_history
+ADD CONSTRAINT login_history_outcome_check
+CHECK (outcome IN ('success', 'failure', 'failed', 'blocked', 'locked'));
