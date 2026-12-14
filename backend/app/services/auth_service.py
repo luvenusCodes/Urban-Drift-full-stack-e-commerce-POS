@@ -1,9 +1,15 @@
+import hashlib
 import logging
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.security import hash_password, verify_password
+from app.services.notifications import send_password_reset_code
 
 logger = logging.getLogger(__name__)
 
@@ -58,22 +64,23 @@ async def log_login_attempt(
             exc,
         )
 
+
 async def register_customer(
-        db: AsyncSession,
-        *,
-        full_name: str,
-        email: str,
-        password: str,
+    db: AsyncSession,
+    *,
+    full_name: str,
+    email: str,
+    password: str,
 ) -> dict[str, Any]:
     normalized_email = email.strip().lower()
     clean_name = full_name.strip()
 
     existing = await db.execute(
-        text(""" 
+        text("""
             SELECT user_id
             FROM users
             WHERE LOWER(email) = :email
-                AND deleted_at IS NULL
+              AND deleted_at IS NULL
             LIMIT 1
         """),
         {"email": normalized_email},
@@ -84,7 +91,7 @@ async def register_customer(
     password_hash = hash_password(password)
 
     created = await db.execute(
-        text(""" 
+        text("""
             INSERT INTO users (email, full_name, password_hash, status)
             VALUES (:email, :full_name, :password_hash, 'active')
             RETURNING user_id, email, full_name, status
@@ -98,7 +105,7 @@ async def register_customer(
     user = dict(created.mappings().one())
 
     await db.execute(
-        text(""" 
+        text("""
             INSERT INTO user_roles (user_id, role_id)
             SELECT :user_id, role_id
             FROM roles
@@ -110,6 +117,7 @@ async def register_customer(
 
     await db.commit()
     return user
+
 
 async def authenticate_user(
     db: AsyncSession,
@@ -174,7 +182,6 @@ async def authenticate_user(
         )
         return None
 
-    # Record successful login audit in login_history
     await log_login_attempt(
         db,
         attempted_email=normalized_email,
@@ -186,6 +193,122 @@ async def authenticate_user(
     )
 
     return dict(user)
+
+
+def _hash_reset_code(code: str) -> str:
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+async def create_password_reset_code(
+    db: AsyncSession,
+    *,
+    email: str,
+) -> None:
+    normalized_email = email.strip().lower()
+    result = await db.execute(
+        text("""
+            SELECT user_id, email, full_name, status
+            FROM users
+            WHERE LOWER(email) = :email
+              AND deleted_at IS NULL
+            LIMIT 1
+        """),
+        {"email": normalized_email},
+    )
+    user = result.mappings().first()
+    if not user or user["status"] != "active":
+        return
+
+    # Invalidate any prior unused codes for this user
+    await db.execute(
+        text("""
+            UPDATE password_reset_codes
+            SET used_at = NOW()
+            WHERE user_id = :user_id
+              AND used_at IS NULL
+        """),
+        {"user_id": user["user_id"]},
+    )
+
+    raw_code = f"{secrets.randbelow(1_000_000):06d}"
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
+
+    await db.execute(
+        text("""
+            INSERT INTO password_reset_codes (user_id, code_hash, expires_at)
+            VALUES (:user_id, :code_hash, :expires_at)
+        """),
+        {
+            "user_id": user["user_id"],
+            "code_hash": _hash_reset_code(raw_code),
+            "expires_at": expires_at,
+        },
+    )
+    await db.commit()
+
+    try:
+        send_password_reset_code(
+            to_email=user["email"],
+            full_name=user["full_name"],
+            code=raw_code,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Failed to send password reset email to %s: %s",
+            user["email"],
+            exc,
+        )
+
+
+async def reset_password_with_code(
+    db: AsyncSession,
+    *,
+    email: str,
+    code: str,
+    new_password: str,
+) -> None:
+    normalized_email = email.strip().lower()
+    code_hash = _hash_reset_code(code.strip())
+
+    res = await db.execute(
+        text("""
+            SELECT prc.reset_id, u.user_id
+            FROM password_reset_codes prc
+            JOIN users u ON u.user_id = prc.user_id
+            WHERE LOWER(u.email) = :email
+              AND u.deleted_at IS NULL
+              AND prc.code_hash = :code_hash
+              AND prc.used_at IS NULL
+              AND prc.expires_at > NOW()
+            ORDER BY prc.created_at DESC
+            LIMIT 1
+        """),
+        {"email": normalized_email, "code_hash": code_hash},
+    )
+    record = res.mappings().first()
+    if not record:
+        raise ValueError("Invalid or expired verification code")
+
+    new_hash = hash_password(new_password)
+
+    await db.execute(
+        text("""
+            UPDATE users
+            SET password_hash = :password_hash,
+                updated_at = NOW()
+            WHERE user_id = :user_id
+        """),
+        {"password_hash": new_hash, "user_id": record["user_id"]},
+    )
+    await db.execute(
+        text("""
+            UPDATE password_reset_codes
+            SET used_at = NOW()
+            WHERE reset_id = :reset_id
+        """),
+        {"reset_id": record["reset_id"]},
+    )
+    await db.commit()
 
 
 async def get_user_with_rbac(db: AsyncSession, user_id: UUID) -> dict[str, Any] | None:

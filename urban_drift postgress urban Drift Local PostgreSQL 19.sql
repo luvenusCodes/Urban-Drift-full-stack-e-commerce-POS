@@ -154,7 +154,7 @@ CREATE TABLE login_history (
 	CHECK (attempted_email = LOWER(attempted_email)),
 	outcome VARCHAR(30) NOT NULL
 	CHECK (outcome IN ('success', 'invalid_credentials', 'account_suspended',
-		'account_deactivated', 'mfa_failed', 'failure')),
+		'account_deactivated', 'mfa_failed')),
 	failure_reason VARCHAR(100) NULL,
 	ip_address INET NULL,
 	user_agent TEXT NULL,
@@ -1252,3 +1252,15 @@ DROP CONSTRAINT IF EXISTS login_history_outcome_check;
 ALTER TABLE login_history
 ADD CONSTRAINT login_history_outcome_check
 CHECK (outcome IN ('success', 'failure', 'failed', 'blocked', 'locked'));
+
+CREATE TABLE IF NOT EXISTS password_reset_codes (
+	reset_id UUID PRIMARY KEY DEFAULT uuidv7(),
+	user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+	code_hash VARCHAR(64) NOT NULL,
+	expires_at TIMESTAMPTZ NOT NULL,
+	used_at TIMESTAMPTZ NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_reset_codes_user_expires
+	ON password_reset_codes (user_id, expires_at DESC);

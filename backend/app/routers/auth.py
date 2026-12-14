@@ -6,8 +6,8 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import create_access_token
 from app.dependencies.auth import get_current_user
-from app.schemas.auth import CurrentUserResponse, LoginRequest, RegisterRequest, TokenResponse
-from app.services.auth_service import register_customer, authenticate_user
+from app.schemas.auth import CurrentUserResponse, LoginRequest, RegisterRequest, TokenResponse, ResetPasswordRequest, ForgotPasswordRequest
+from app.services.auth_service import register_customer, authenticate_user, reset_password_with_code, create_password_reset_code
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -72,3 +72,32 @@ async def read_current_user(
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> CurrentUserResponse:
     return CurrentUserResponse(**current_user)
+
+@router.post("/forgot-password", status_code=status.HTTP_200_OK)
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    await create_password_reset_code(db, email=payload.email)
+    return {
+        "message": "If an account exists for that email, a 6-digit reset code has been sent."
+    }
+
+@router.post("/reset-password", status_code=status.HTTP_200_OK)
+async def reset_password(
+    payload: ResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    try:
+        await reset_password_with_code(
+            db,
+            email=payload.email,
+            code=payload.code,
+            new_password=payload.new_password,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
+    return {"message": "Password updated successfully. You can now sign in."}

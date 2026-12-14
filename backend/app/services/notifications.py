@@ -278,7 +278,30 @@ def send_sms(phone_number: str, message: str) -> None:
             resp.raise_for_status()
     except Exception as exc:
         logger.error("Failed to send SMS to %s: %s", normalized, exc)
-
+def send_password_reset_code(
+    to_email: str,
+    full_name: str,
+    code: str,
+) -> None:
+    subject = "Urban Drift - Password Reset Code"
+    body = (
+        f"Hi {full_name or 'there'},\n\n"
+        f"Your Urban Drift password reset code is: {code}\n"
+        f"This code expires in 15 minutes.\n\n"
+        f"If you did not request a password reset, you can safely ignore this email."
+    )
+    html_body = f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 480px; margin: 0 auto; color: #18181b;">
+        <h2 style="margin-bottom: 8px;">Reset Your Urban Drift Password</h2>
+        <p style="font-size: 14px; color: #3f3f46;">Hi <strong>{full_name or 'there'}</strong>,</p>
+        <p style="font-size: 14px; color: #3f3f46;">Use the 6-digit verification code below to reset your password. This code expires in <strong>15 minutes</strong>.</p>
+        <div style="background: #F6F5F2; border: 1px solid #e4e4e7; border-radius: 12px; padding: 16px; text-align: center; margin: 20px 0;">
+            <span style="font-size: 28px; font-weight: 800; letter-spacing: 6px; color: #09090b; font-family: monospace;">{code}</span>
+        </div>
+        <p style="font-size: 12px; color: #71717a;">If you did not request a password reset, you can safely ignore this email.</p>
+    </div>
+    """
+    send_email(to_email, subject, body, html_body=html_body)
 
 # -- Domain Event Helpers --
 def notify_order_created(
