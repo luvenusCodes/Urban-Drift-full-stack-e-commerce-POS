@@ -100,6 +100,9 @@ def require_permission(permission_code: str) -> Callable[..., Any]:
     async def _permission_checker(
         current_user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        roles = {str(r).lower() for r in (current_user.get("roles") or [])}
+        if {"owner", "admin"} & roles:
+            return current_user
         if permission_code not in current_user["permissions"]:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

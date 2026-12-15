@@ -33,15 +33,27 @@ async def _sync_returns_rbac() -> None:
         try:
             cols_res = await db.execute(
                 text("""
-                    SELECT column_name
+                    SELECT table_name, column_name
                     FROM information_schema.columns
                     WHERE table_schema = 'public'
-                      AND table_name = 'permissions'
+                      AND table_name IN ('roles', 'permissions', 'role_permissions')
                 """)
             )
-            perm_cols = {row[0] for row in cols_res.all()}
-            if not perm_cols:
+            schema_cols: dict[str, set[str]] = {}
+            for tbl, col in cols_res.all():
+                schema_cols.setdefault(tbl, set()).add(col)
+
+            perm_cols = schema_cols.get("permissions", set())
+            role_cols = schema_cols.get("roles", set())
+            rp_cols = schema_cols.get("role_permissions", set())
+            if not perm_cols or not role_cols or not rp_cols:
                 return
+
+            perm_pk = "permission_id" if "permission_id" in perm_cols else "id"
+            role_pk = "role_id" if "role_id" in role_cols else "id"
+            role_key = "code" if "code" in role_cols else "name"
+            rp_role_fk = "role_id" if "role_id" in rp_cols else role_pk
+            rp_perm_fk = "permission_id" if "permission_id" in rp_cols else perm_pk
 
             for code, desc in desired_permissions.items():
                 insert_cols = ["code"]
@@ -64,46 +76,53 @@ async def _sync_returns_rbac() -> None:
                 await db.execute(
                     text(f"""
                         INSERT INTO permissions ({", ".join(insert_cols)})
-                        VALUES ({", ".join(insert_vals)})
-                        ON CONFLICT (code) DO NOTHING
+                        SELECT {", ".join(insert_vals)}
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM permissions WHERE code = :code
+                        )
                     """),
                     params,
                 )
 
-            # Grant full return & refund processing permissions to owner and admin
             await db.execute(
-                text("""
-                    INSERT INTO role_permissions (role_id, permission_id)
-                    SELECT r.role_id, p.permission_id
+                text(f"""
+                    INSERT INTO role_permissions ({rp_role_fk}, {rp_perm_fk})
+                    SELECT r.{role_pk}, p.{perm_pk}
                     FROM roles r
                     CROSS JOIN permissions p
-                    WHERE LOWER(r.name) IN ('owner', 'admin')
+                    WHERE LOWER(r.{role_key}) IN ('owner', 'admin')
                       AND p.code IN ('returns:read', 'returns:manage', 'refunds:process')
-                    ON CONFLICT DO NOTHING
+                      AND NOT EXISTS (
+                          SELECT 1 FROM role_permissions rp
+                          WHERE rp.{rp_role_fk} = r.{role_pk}
+                            AND rp.{rp_perm_fk} = p.{perm_pk}
+                      )
                 """)
             )
 
-            # Grant read-only return visibility to staff
             await db.execute(
-                text("""
-                    INSERT INTO role_permissions (role_id, permission_id)
-                    SELECT r.role_id, p.permission_id
+                text(f"""
+                    INSERT INTO role_permissions ({rp_role_fk}, {rp_perm_fk})
+                    SELECT r.{role_pk}, p.{perm_pk}
                     FROM roles r
                     CROSS JOIN permissions p
-                    WHERE LOWER(r.name) = 'staff'
+                    WHERE LOWER(r.{role_key}) = 'staff'
                       AND p.code = 'returns:read'
-                    ON CONFLICT DO NOTHING
+                      AND NOT EXISTS (
+                          SELECT 1 FROM role_permissions rp
+                          WHERE rp.{rp_role_fk} = r.{role_pk}
+                            AND rp.{rp_perm_fk} = p.{perm_pk}
+                      )
                 """)
             )
 
-            # Ensure staff role does not hold return approval or refund disbursement permissions
             await db.execute(
-                text("""
+                text(f"""
                     DELETE FROM role_permissions rp
                     USING roles r, permissions p
-                    WHERE rp.role_id = r.role_id
-                      AND rp.permission_id = p.permission_id
-                      AND LOWER(r.name) = 'staff'
+                    WHERE rp.{rp_role_fk} = r.{role_pk}
+                      AND rp.{rp_perm_fk} = p.{perm_pk}
+                      AND LOWER(r.{role_key}) = 'staff'
                       AND p.code IN ('returns:manage', 'refunds:process')
                 """)
             )
