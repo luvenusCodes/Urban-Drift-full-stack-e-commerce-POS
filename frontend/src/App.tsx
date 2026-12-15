@@ -18,6 +18,7 @@ import { ExpensesPage } from "./pages/admin/ExpensesPage";
 import { DashboardPnLPage } from "./pages/admin/DashboardPnLPage";
 import { StaffAccountsPage } from "./pages/admin/StaffAccountsPage";
 import { PosCheckoutPage } from "./pages/admin/PosCheckoutPage";
+import { AiInsightsPage } from "./pages/admin/AiInsightsPage";
 
 export default function App() {
   return (
@@ -56,6 +57,7 @@ export default function App() {
                 <Route path="/admin/promotions" element={<PromotionsPage />} />
                 <Route path="/admin/expenses" element={<ExpensesPage />} />
                 <Route path="/admin/pnl" element={<DashboardPnLPage />} />
+                <Route path="/admin/ai-insights" element={<AiInsightsPage />} />
                 <Route path="/admin/staff" element={<StaffAccountsPage />} />
               </Route>
             </Route>

@@ -504,3 +504,101 @@ export async function completeReturnExchange(
     );
     return data;
 }
+
+// -- AI Business Intelligence & Inventory Forecasting (Owner / Admin Only) --
+export interface BiExecutiveInsight {
+    category: string;
+    severity: "critical" | "warning" | "good" | "info" | string;
+    title: string;
+    detail: string;
+}
+
+export interface BiSkuForecast {
+    variant_id: string;
+    sku: string;
+    product_name: string;
+    variant_name: string;
+    category_name: string;
+    abc_class: "A" | "B" | "c" | string;
+    selling_price: number;
+    unit_cost: number;
+    margin_pct: number | null;
+    available_stock: number;
+    units_7d: number;
+    units_14d: number;
+    units_30d: number;
+    revenue_30d: number;
+    daily_velocity: number;
+    momentum_pct: number;
+    forecast_7d: number;
+    forecast_14d: number;
+    forecast_30d: number;
+    forecast_horizon: number;
+    days_of_cover: number;
+    recommended_reorder_qty: number;
+    estimated_reorder_cost: number;
+    risk_status: "stockout" | "critical" | "low" | "healthy" | "slow_mover" | string;
+    return_rate_pct: number;
+}
+
+export interface BiCategoryForecast {
+    category_name: string;
+    sku_count: number;
+    available_stock: number;
+    units_sold_30d: number;
+    revenue_30d: number;
+    projected_units: number;
+}
+
+export interface BusinessIntelligenceResponse {
+    generated_at: string;
+    horizon_days: number;
+    kpis: {
+        horizon_days: number;
+        revenue_7d: number;
+        revenue_30d: number;
+        wow_growth_pct: number;
+        orders_30d: number;
+        aov_30d: number;
+        pos_share_pct: number;
+        online_share_pct: number;
+        projected_units: number;
+        projected_revenue: number;
+        stockout_risk_count: number;
+        critical_restock_count: number;
+        recommended_reorder_budget: number;
+        slow_mover_capital: number;
+    };
+    briefing: {
+        engine: string;
+        headline: string;
+        insights: BiExecutiveInsight[];
+    };
+    categories: BiCategoryForecast[];
+    sku_forecasts: BiSkuForecast[];
+}
+
+export async function fetchAiBusinessIntelligence(
+    horizonDays = 14
+): Promise<BusinessIntelligenceResponse> {
+    const { data } = await apiClient.get<BusinessIntelligenceResponse>(
+        "/reports/ai-intelligence",
+        { params: { horizon_days: horizonDays } }
+    );
+    return data;
+}
+
+export async function askAiBusinessIntelligence(
+    question: string,
+    horizonDays = 14
+): Promise<{ question: string; answer: string; engine: string }> {
+    const { data } = await apiClient.post<{
+        question: string;
+        answer: string;
+        engine: string;
+    }>("/reports/ai-intelligence/asl", {
+        question,
+        horizon_days: horizonDays,
+    });
+    return data;
+}

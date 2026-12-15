@@ -2,7 +2,8 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -16,6 +17,10 @@ from app.schemas.expenses_reports import (
     ExpenseVoidRequest,
     MonthlyPnLResponse,
 )
+from app.services.bi_forecast_service import (
+    answer_bi_question,
+    generate_business_intelligence,
+)
 from app.services.expenses_reports_service import (
     create_expense,
     create_expense_category,
@@ -27,6 +32,23 @@ from app.services.expenses_reports_service import (
 )
 
 router = APIRouter(tags=["Expenses & Financial Reports"])
+
+
+def _require_owner_or_admin(
+    current_user: dict[str, Any] = Depends(require_permission("report:financial")),
+) -> dict[str, Any]:
+    roles = {str(r).lower() for r in (current_user.get("roles") or [])}
+    if not ({"owner", "admin"} & roles):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="AI Business Intelligence is restricted to Store Owners and Admins.",
+        )
+    return current_user
+
+
+class BiQuestionRequest(BaseModel):
+    question: str = Field(..., min_length=3, max_length=500)
+    horizon_days: int = Field(default=14, ge=7, le=60)
 
 
 @router.post(
@@ -140,3 +162,29 @@ async def all_monthly_profit_and_loss(
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
     return await list_all_monthly_pnl(db, months_back=months_back)
+
+
+@router.get(
+    "/reports/ai-intelligence",
+    dependencies=[Depends(_require_owner_or_admin)],
+)
+async def get_ai_business_intelligence(
+    horizon_days: int = Query(default=14, ge=7, le=60),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await generate_business_intelligence(db, horizon_days=horizon_days)
+
+
+@router.post(
+    "/reports/ai-intelligence/ask",
+    dependencies=[Depends(_require_owner_or_admin)],
+)
+async def ask_ai_business_intelligence(
+    payload: BiQuestionRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await answer_bi_question(
+        db,
+        question=payload.question,
+        horizon_days=payload.horizon_days,
+    )

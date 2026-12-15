@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     MPESA_RESULT_URL: str = ""
     MPESA_QUEUE_TIMEOUT_URL: str = ""
 
+    # Optional AI Business Intelligence (Gemini API)
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.5-flas"
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [

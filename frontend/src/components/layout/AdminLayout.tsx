@@ -13,6 +13,7 @@ import {
     Store,
     Tag,
     Users,
+    Sparkles,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { fetchAdminProducts } from "../../api/admin";
@@ -101,6 +102,18 @@ export function AdminLayout({ children }: AdminLayoutProps) {
             visible: isOwner && hasPermission("report:financial"),
         },
         {
+            to: "/admin/pnl",
+            label: "Dashboard & P&L",
+            icon: BarChart3,
+            visible: isOwner && hasPermission("report:financial"),
+        },
+        {
+            to: "/admin/ai-insights",
+            label: "AI Insights",
+            icon: Sparkles,
+            visible: isOwner && hasPermission("report:financial"),
+        },
+        {
             to: "/admin/orders",
             label: "Orders & Returns",
             icon: ClipboardList,
@@ -171,8 +184,8 @@ export function AdminLayout({ children }: AdminLayoutProps) {
                                     >
                                         <Bell
                                             className={`h-4 w-4 ${outOfStockItems.length > 0
-                                                    ? "text-red-600"
-                                                    : "text-zinc-600"
+                                                ? "text-red-600"
+                                                : "text-zinc-600"
                                                 }`}
                                         />
                                         {outOfStockItems.length > 0 && (
