@@ -7,7 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.dependencies.auth import (
-    get_current_user,
     get_optional_current_user,
     require_permission,
 )
@@ -77,7 +76,7 @@ async def customer_cancel_return(
 @router.get(
     "/returns/alerts",
     response_model=list[ReturnWindowAlertResponse],
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_permission("returns:read"))],
 )
 async def get_return_window_alerts(
     limit: int = Query(default=50, ge=1, le=200),
@@ -103,7 +102,7 @@ async def submit_return_request(
 @router.get(
     "/returns",
     response_model=list[ReturnRequestResponse],
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_permission("returns:read"))],
 )
 async def get_returns(
     status_filter: ReturnStatus | None = Query(default=None),

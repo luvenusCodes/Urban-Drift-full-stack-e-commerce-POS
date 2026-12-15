@@ -8,6 +8,7 @@ import {
     CheckCircle2,
     Copy,
     Image as ImageIcon,
+    Lock,
     Mail,
     MapPin,
     MessageCircle,
@@ -33,6 +34,7 @@ import {
 } from "../../api/admin";
 import { formatKES } from "../../api/catalogue";
 import { normalizeKenyanPhone } from "../../api/orders";
+import { useAuth } from "../../context/AuthContext";
 import type { Product } from "../../types/api";
 import { AdminLayout } from "../../components/layout/AdminLayout";
 
@@ -99,6 +101,10 @@ function getHandoffBadge(order: AdminOrderDetail) {
 }
 
 export function OrdersReturnsPage() {
+    const { hasPermission } = useAuth();
+    const canManageReturns = hasPermission("returns:manage");
+    const canProcessRefunds = hasPermission("refunds:process");
+
     const [activeTab, setActiveTab] = useState<"orders" | "returns">("orders");
     const [statusFilter, setStatusFilter] = useState<string>("all");
 
@@ -251,6 +257,7 @@ export function OrdersReturnsPage() {
     }
 
     function openProcessModal(ret: OrderReturn) {
+        if (!canManageReturns) return;
         setSelectedReturn(ret);
         setRestockItems(true);
         setDecisionStatus("approved");
@@ -259,7 +266,7 @@ export function OrdersReturnsPage() {
 
     async function handleProcessReturn(e: FormEvent) {
         e.preventDefault();
-        if (!selectedReturn) return;
+        if (!selectedReturn || !canManageReturns) return;
 
         if (decisionStatus === "rejected" && !resolutionNotes.trim()) {
             setError("Please provide a reason for rejecting this return request.");
@@ -297,10 +304,10 @@ export function OrdersReturnsPage() {
     }
 
     function openRefundWorkflow(ret: OrderReturn) {
+        if (!canProcessRefunds) return;
         const matchedOrder = orders.find((o) => o.order_id === ret.order_id);
         let defaultAmount = Number(matchedOrder?.total_amount ?? 0);
 
-        // Estimate returned line total if items match
         if (matchedOrder?.items && ret.items && ret.items.length > 0) {
             let sum = 0;
             for (const ri of ret.items) {
@@ -328,7 +335,7 @@ export function OrdersReturnsPage() {
 
     async function handleIssueRefund(e: FormEvent) {
         e.preventDefault();
-        if (!refundTarget) return;
+        if (!refundTarget || !canProcessRefunds) return;
         const parsedAmount = Number(refundAmount);
         if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
             setError("Enter a valid refund amount greater than KES 0.");
@@ -361,6 +368,7 @@ export function OrdersReturnsPage() {
     }
 
     async function openExchangeWorkflow(ret: OrderReturn) {
+        if (!canManageReturns) return;
         setExchangeTarget(ret);
         setExchangeQty(1);
         setExchangeNotes("");
@@ -385,7 +393,7 @@ export function OrdersReturnsPage() {
 
     async function handleCompleteExchange(e: FormEvent) {
         e.preventDefault();
-        if (!exchangeTarget || !exchangeVariantId) {
+        if (!exchangeTarget || !exchangeVariantId || !canManageReturns) {
             setError("Please select a replacement variant for the exchange.");
             return;
         }
@@ -452,8 +460,8 @@ export function OrdersReturnsPage() {
                             type="button"
                             onClick={() => setActiveTab("orders")}
                             className={`rounded-xl px-4 py-1.5 transition ${activeTab === "orders"
-                                    ? "bg-[#3B5BFD] text-white"
-                                    : "text-zinc-600 hover:text-zinc-950"
+                                ? "bg-[#3B5BFD] text-white"
+                                : "text-zinc-600 hover:text-zinc-950"
                                 }`}
                         >
                             Orders ({orders.length})
@@ -462,8 +470,8 @@ export function OrdersReturnsPage() {
                             type="button"
                             onClick={() => setActiveTab("returns")}
                             className={`rounded-xl px-4 py-1.5 transition ${activeTab === "returns"
-                                    ? "bg-[#3B5BFD] text-white"
-                                    : "text-zinc-600 hover:text-zinc-950"
+                                ? "bg-[#3B5BFD] text-white"
+                                : "text-zinc-600 hover:text-zinc-950"
                                 }`}
                         >
                             Returns ({returnsList.length})
@@ -499,8 +507,8 @@ export function OrdersReturnsPage() {
                                     type="button"
                                     onClick={() => setStatusFilter(st)}
                                     className={`rounded-full px-3.5 py-1.5 text-xs font-semibold capitalize transition ${statusFilter === st
-                                            ? "bg-[#3B5BFD] text-white"
-                                            : "border border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300"
+                                        ? "bg-[#3B5BFD] text-white"
+                                        : "border border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300"
                                         }`}
                                 >
                                     {st.replace(/_/g, " ")}
@@ -642,6 +650,17 @@ export function OrdersReturnsPage() {
                     </div>
                 ) : (
                     <div className="mt-6 space-y-6">
+                        {!canManageReturns && !canProcessRefunds && (
+                            <div className="flex items-center gap-2.5 rounded-2xl border border-zinc-200 bg-zinc-50 px-4 py-3 text-xs text-zinc-700">
+                                <Lock className="h-4 w-4 shrink-0 text-zinc-500" />
+                                <span>
+                                    <strong>Read-Only View:</strong> Return approvals,
+                                    exchanges, and refund disbursements are restricted to the
+                                    store Owner / Admin.
+                                </span>
+                            </div>
+                        )}
+
                         {windowAlerts.length > 0 && (
                             <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
                                 <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-amber-900">
@@ -737,8 +756,8 @@ export function OrdersReturnsPage() {
                                                             Preferred Outcome:{" "}
                                                             <span
                                                                 className={`rounded px-1.5 py-0.5 font-bold ${isExchange
-                                                                        ? "bg-indigo-50 text-indigo-700"
-                                                                        : "bg-emerald-50 text-emerald-700"
+                                                                    ? "bg-indigo-50 text-indigo-700"
+                                                                    : "bg-emerald-50 text-emerald-700"
                                                                     }`}
                                                             >
                                                                 {isExchange
@@ -755,12 +774,12 @@ export function OrdersReturnsPage() {
                                                     <td className="px-5 py-3.5">
                                                         <span
                                                             className={`rounded-full px-2.5 py-1 text-[11px] font-bold uppercase ${ret.status === "rejected"
-                                                                    ? "bg-red-100 text-red-700"
-                                                                    : ret.status === "completed"
-                                                                        ? "bg-emerald-100 text-emerald-800"
-                                                                        : ret.status === "approved"
-                                                                            ? "bg-blue-100 text-blue-800"
-                                                                            : "bg-amber-100 text-amber-800"
+                                                                ? "bg-red-100 text-red-700"
+                                                                : ret.status === "completed"
+                                                                    ? "bg-emerald-100 text-emerald-800"
+                                                                    : ret.status === "approved"
+                                                                        ? "bg-blue-100 text-blue-800"
+                                                                        : "bg-amber-100 text-amber-800"
                                                                 }`}
                                                         >
                                                             {ret.status}
@@ -769,27 +788,40 @@ export function OrdersReturnsPage() {
                                                     <td className="px-5 py-3.5 text-right">
                                                         {ret.status === "pending" ||
                                                             ret.status === "requested" ? (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => openProcessModal(ret)}
-                                                                className="inline-flex items-center gap-1 rounded-xl bg-[#3B5BFD] px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
-                                                            >
-                                                                <RotateCcw className="h-3.5 w-3.5" />
-                                                                Review
-                                                            </button>
-                                                        ) : ret.status === "approved" ? (
-                                                            isExchange ? (
+                                                            canManageReturns ? (
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() =>
-                                                                        openExchangeWorkflow(ret)
-                                                                    }
-                                                                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-indigo-700"
+                                                                    onClick={() => openProcessModal(ret)}
+                                                                    className="inline-flex items-center gap-1 rounded-xl bg-[#3B5BFD] px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
                                                                 >
-                                                                    <ArrowLeftRight className="h-3.5 w-3.5" />
-                                                                    Complete Exchange
+                                                                    <RotateCcw className="h-3.5 w-3.5" />
+                                                                    Review
                                                                 </button>
                                                             ) : (
+                                                                <span className="inline-flex items-center gap-1 rounded-lg bg-zinc-100 px-2.5 py-1 text-[11px] font-medium text-zinc-500">
+                                                                    <Lock className="h-3 w-3" />
+                                                                    Owner Review Only
+                                                                </span>
+                                                            )
+                                                        ) : ret.status === "approved" ? (
+                                                            isExchange ? (
+                                                                canManageReturns ? (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            openExchangeWorkflow(ret)
+                                                                        }
+                                                                        className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-indigo-700"
+                                                                    >
+                                                                        <ArrowLeftRight className="h-3.5 w-3.5" />
+                                                                        Complete Exchange
+                                                                    </button>
+                                                                ) : (
+                                                                    <span className="text-xs font-medium text-zinc-400">
+                                                                        Approved · Owner Action
+                                                                    </span>
+                                                                )
+                                                            ) : canProcessRefunds ? (
                                                                 <button
                                                                     type="button"
                                                                     onClick={() =>
@@ -800,6 +832,10 @@ export function OrdersReturnsPage() {
                                                                     <Banknote className="h-3.5 w-3.5" />
                                                                     Issue Refund
                                                                 </button>
+                                                            ) : (
+                                                                <span className="text-xs font-medium text-zinc-400">
+                                                                    Approved · Owner Refund
+                                                                </span>
                                                             )
                                                         ) : (
                                                             <span className="text-xs font-medium text-zinc-400">
@@ -1159,7 +1195,7 @@ export function OrdersReturnsPage() {
                 )}
 
                 {/* Step 1: Return Review Modal (Approve / Reject) */}
-                {selectedReturn && (
+                {selectedReturn && canManageReturns && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
                         <form
                             onSubmit={handleProcessReturn}
@@ -1272,7 +1308,7 @@ export function OrdersReturnsPage() {
                 )}
 
                 {/* Step 2A: Post-Approval Refund Disbursement Workflow Modal */}
-                {refundTarget && (
+                {refundTarget && canProcessRefunds && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4 backdrop-blur-xs">
                         <form
                             onSubmit={handleIssueRefund}
@@ -1386,7 +1422,7 @@ export function OrdersReturnsPage() {
                 )}
 
                 {/* Step 2B: Post-Approval Exchange Workflow Modal */}
-                {exchangeTarget && (
+                {exchangeTarget && canManageReturns && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4 backdrop-blur-xs">
                         <form
                             onSubmit={handleCompleteExchange}

@@ -21,16 +21,25 @@ STAFF_RESTRICTED_PREFIXES = (
     "promotion:",
     "expenses:",
     "expense:",
+    "refunds:",
 )
+
+STAFF_RESTRICTED_EXACT = {
+    "returns:manage",
+}
 
 
 def _apply_role_restrictions(user: dict[str, Any]) -> dict[str, Any]:
     roles = {str(r).lower() for r in (user.get("roles") or [])}
-    if "owner" not in roles and "staff" in roles:
+    if not ({"owner", "admin"} & roles) and "staff" in roles:
         filtered_perms = [
             p
             for p in (user.get("permissions") or [])
-            if not any(str(p).lower().startswith(prefix) for prefix in STAFF_RESTRICTED_PREFIXES)
+            if str(p).lower() not in STAFF_RESTRICTED_EXACT
+            and not any(
+                str(p).lower().startswith(prefix)
+                for prefix in STAFF_RESTRICTED_PREFIXES
+            )
         ]
         user = {**user, "permissions": filtered_perms}
     return user
