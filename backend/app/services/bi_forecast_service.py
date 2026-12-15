@@ -1,11 +1,10 @@
 from datetime import datetime, timezone
-
 import json
 import logging
 import math
-import httpx
-
 from typing import Any
+
+import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,19 +15,64 @@ logger = logging.getLogger(__name__)
 LEAD_TIME_DAYS = 4
 TARGET_COVER_DAYS = 21
 
+
 def _safe_float(val: Any, default: float = 0.0) -> float:
     try:
         return float(val) if val is not None else default
     except (TypeError, ValueError):
         return default
 
+
+async def _resolve_category_sql(db: AsyncSession) -> tuple[str, str]:
+    """Safely resolves the product category table/column in PostgreSQL if present."""
+    cols_res = await db.execute(
+        text("""
+            SELECT table_name, column_name
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name IN ('products', 'categories', 'product_categories')
+        """)
+    )
+    schema: dict[str, set[str]] = {}
+    for tbl, col in cols_res.all():
+        schema.setdefault(tbl, set()).add(col)
+
+    prod_cols = schema.get("products", set())
+    prod_fk = (
+        "category_id"
+        if "category_id" in prod_cols
+        else ("product_category_id" if "product_category_id" in prod_cols else None)
+    )
+    if not prod_fk:
+        return "'General'", ""
+
+    for tbl in ("product_categories", "categories"):
+        cat_cols = schema.get(tbl, set())
+        if not cat_cols or "name" not in cat_cols:
+            continue
+        cat_pk = (
+            prod_fk
+            if prod_fk in cat_cols
+            else ("id" if "id" in cat_cols else None)
+        )
+        if cat_pk:
+            return (
+                f"COALESCE(c.name, 'General')",
+                f"LEFT JOIN {tbl} c ON c.{cat_pk} = p.{prod_fk}",
+            )
+
+    return "'General'", ""
+
+
 async def generate_business_intelligence(
-        db: AsyncSession,
-        horizon_days: int = 14,
+    db: AsyncSession,
+    horizon_days: int = 14,
 ) -> dict[str, Any]:
-    # 1 sales & channel momentum
+    cat_select_expr, cat_join_sql = await _resolve_category_sql(db)
+
+    # 1. Sales & channel momentum (last 7d, prior 7d, last 30d)
     sales_summary_res = await db.execute(
-        text(""" 
+        text("""
             SELECT
                 COALESCE(SUM(CASE
                     WHEN placed_at >= NOW() - INTERVAL '7 days'
@@ -36,10 +80,10 @@ async def generate_business_intelligence(
                 END), 0) AS rev_7d,
                 COALESCE(SUM(CASE
                     WHEN placed_at >= NOW() - INTERVAL '14 days'
-                        AND placed_at < NOW() - INTERVAL '7 days'
+                     AND placed_at < NOW() - INTERVAL '7 days'
                     THEN total_amount ELSE 0
                 END), 0) AS rev_prev_7d,
-                COLESCE(SUM(CASE
+                COALESCE(SUM(CASE
                     WHEN placed_at >= NOW() - INTERVAL '30 days'
                     THEN total_amount ELSE 0
                 END), 0) AS rev_30d,
@@ -77,14 +121,14 @@ async def generate_business_intelligence(
 
     # 2. SKU-level velocity, stock cover, unit cost, and return rates
     sku_res = await db.execute(
-        text(""" 
+        text(f"""
             WITH variant_stock AS (
                 SELECT
                     variant_id,
-                    COALESCE(SUM(remaining_quanity), 0)::int AS available_stock,
+                    COALESCE(SUM(remaining_quantity), 0)::int AS available_stock,
                     CASE
                         WHEN SUM(initial_quantity) > 0
-                        THEN SUM(initial_quantity * unit_cost) / SUM(initial_qunatity)
+                        THEN SUM(initial_quantity * unit_cost) / SUM(initial_quantity)
                         ELSE 0
                     END AS avg_unit_cost
                 FROM inventory_batches
@@ -122,7 +166,7 @@ async def generate_business_intelligence(
                 JOIN return_requests rr ON rr.return_id = ri.return_id
                 JOIN order_items oi ON oi.order_item_id = ri.order_item_id
                 WHERE rr.status NOT IN ('rejected', 'cancelled')
-                    AND rr.created_at >= NOW() - INTERVAL '30 days'
+                  AND rr.created_at >= NOW() - INTERVAL '30 days'
                 GROUP BY oi.variant_id
             )
             SELECT
@@ -131,7 +175,7 @@ async def generate_business_intelligence(
                 pv.variant_name,
                 p.product_id,
                 p.name AS product_name,
-                COALESCE(c.name, 'Uncategorized') AS category_name,
+                {cat_select_expr} AS category_name,
                 COALESCE(pv.price_override, p.base_price) AS selling_price,
                 COALESCE(vs.available_stock, 0) AS available_stock,
                 COALESCE(vs.avg_unit_cost, 0) AS avg_unit_cost,
@@ -142,14 +186,14 @@ async def generate_business_intelligence(
                 COALESCE(vr.returned_30d, 0) AS returned_30d
             FROM product_variants pv
             JOIN products p ON p.product_id = pv.product_id
-            LEFT JOIN categories c ON c.category_id = p.category_id
+            {cat_join_sql}
             LEFT JOIN variant_stock vs ON vs.variant_id = pv.variant_id
             LEFT JOIN variant_sales vsa ON vsa.variant_id = pv.variant_id
             LEFT JOIN variant_returns vr ON vr.variant_id = pv.variant_id
             WHERE pv.deleted_at IS NULL
-                AND p.deleted_at IS NULL
-                AND pv.is_active = TRUE
-                AND p.status = 'active'
+              AND p.deleted_at IS NULL
+              AND pv.is_active = TRUE
+              AND p.status = 'active'
             ORDER BY COALESCE(vsa.revenue_30d, 0) DESC, p.name ASC
         """)
     )
@@ -162,7 +206,7 @@ async def generate_business_intelligence(
     category_map: dict[str, dict[str, Any]] = {}
 
     total_projected_units = 0
-    total_projected_revenue = 0.0 
+    total_projected_revenue = 0.0
     total_reorder_cost = 0.0
     slow_mover_capital = 0.0
     stockout_risk_count = 0
@@ -178,7 +222,6 @@ async def generate_business_intelligence(
         rev30 = _safe_float(row["revenue_30d"])
         ret30 = int(row["returned_30d"] or 0)
 
-        # ABC tiering based on 30-day revenue contribution
         if total_sku_rev_30d > 0 and rev30 > 0:
             share_before = cumulative_rev / total_sku_rev_30d
             cumulative_rev += rev30
@@ -191,13 +234,11 @@ async def generate_business_intelligence(
         else:
             abc_class = "C"
 
-        # Recency-weighted daily demand velocity
         rate_7 = u7 / 7.0
         rate_14 = u14 / 14.0
         rate_30 = u30 / 30.0
         weighted_daily = (0.50 * rate_7) + (0.30 * rate_14) + (0.20 * rate_30)
 
-        # Trend momentum indicator
         if rate_30 > 0:
             momentum_pct = round(((rate_7 - rate_30) / rate_30) * 100, 1)
         elif rate_7 > 0:
@@ -266,7 +307,7 @@ async def generate_business_intelligence(
         category_map[cat]["available_stock"] += avail
         category_map[cat]["units_sold_30d"] += u30
         category_map[cat]["revenue_30d"] = round(
-            category_map[cat]["revenue_30d"] + rev30, 3
+            category_map[cat]["revenue_30d"] + rev30, 2
         )
         category_map[cat]["projected_units"] += forecast_horizon
 
@@ -334,10 +375,11 @@ async def generate_business_intelligence(
         "sku_forecasts": sku_forecasts,
     }
 
+
 def _build_deterministic_briefing(
-        kpis: dict[str, Any],
-        skus: list[dict[str, Any]],
-        categories: list[dict[str, Any]],
+    kpis: dict[str, Any],
+    skus: list[dict[str, Any]],
+    categories: list[dict[str, Any]],
 ) -> dict[str, Any]:
     urgent = [s for s in skus if s["risk_status"] in ("stockout", "critical")]
     slow = [s for s in skus if s["risk_status"] == "slow_mover"]
@@ -359,8 +401,8 @@ def _build_deterministic_briefing(
                 "severity": "critical",
                 "title": f"{len(urgent)} Fast-Moving SKU(s) Below 5 Days of Cover",
                 "detail": (
-                    f"Prioritize restocking {names}. Estimated restock budget across all"
-                    f"low-cover SKUs is KES {int(round(kpis['recommended_recorder_budget'])):,}."
+                    f"Prioritize restocking {names}. Estimated restock budget across all "
+                    f"low-cover SKUs is KES {int(round(kpis['recommended_reorder_budget'])):,}."
                 ),
             }
         )
@@ -370,7 +412,7 @@ def _build_deterministic_briefing(
                 "category": "Inventory Health",
                 "severity": "good",
                 "title": "No Immediate Stockout Emergencies",
-                "detail": "Active fast-moving SKUs currently hold more that 5 days of projected demand cover.",
+                "detail": "Active fast-moving SKUs currently hold more than 5 days of projected demand cover.",
             }
         )
 
@@ -379,25 +421,27 @@ def _build_deterministic_briefing(
             {
                 "category": "Sales Driver",
                 "severity": "info",
-                "title":f"Top Revenue Leader: {top_sku['product_name']} ({top_sku['sku']})",
+                "title": f"Top Revenue Leader: {top_sku['product_name']} ({top_sku['sku']})",
                 "detail": (
                     f"Generated KES {int(round(top_sku['revenue_30d'])):,} over 30 days "
                     f"({top_sku['daily_velocity']} units/day, {top_sku['momentum_pct']:+.1f}% 7d vs 30d trend)."
                 ),
             }
         )
+
     if slow:
         insights.append(
             {
-                "category": "Quality & Sizing Alert",
+                "category": "Capital Optimization",
                 "severity": "warning",
                 "title": f"KES {int(round(kpis['slow_mover_capital'])):,} Tied in {len(slow)} Zero-Velocity SKU(s)",
                 "detail": (
-                    f"Consider bundling or runnind a targeted promo code on slow movers like "
+                    f"Consider bundling or running a targeted promo code on slow movers like "
                     f"{slow[0]['product_name']} ({slow[0]['sku']}) to free up working capital."
                 ),
             }
         )
+
     if high_returns:
         insights.append(
             {
@@ -405,7 +449,7 @@ def _build_deterministic_briefing(
                 "severity": "warning",
                 "title": f"Elevated Return Rate on {high_returns[0]['product_name']}",
                 "detail": (
-                    f"{high_returns[0]['return_rate_pct']}% return rate in the past 30 days-review "
+                    f"{high_returns[0]['return_rate_pct']}% return rate in the past 30 days—review "
                     "size chart accuracy or supplier batch quality."
                 ),
             }
@@ -419,7 +463,7 @@ def _build_deterministic_briefing(
                 "title": f"{top_cat['category_name']} Leads Store Revenue",
                 "detail": (
                     f"Channel split over 30 days: {kpis['pos_share_pct']}% In-Store POS vs. "
-                    f"{kpis['online_share_pct']}% Online Storefront (WoW sales {kpis['wow_groeth_pct']:+.1f}%)."
+                    f"{kpis['online_share_pct']}% Online Storefront (WoW sales {kpis['wow_growth_pct']:+.1f}%)."
                 ),
             }
         )
@@ -430,10 +474,11 @@ def _build_deterministic_briefing(
         "insights": insights,
     }
 
+
 async def _build_ai_executive_briefing(
-        kpis: dict[str, Any],
-        skus: list[dict[str, Any]],
-        categories: list[dict[str, Any]],
+    kpis: dict[str, Any],
+    skus: list[dict[str, Any]],
+    categories: list[dict[str, Any]],
 ) -> dict[str, Any]:
     fallback = _build_deterministic_briefing(kpis, skus, categories)
     api_key = (settings.GEMINI_API_KEY or "").strip()
@@ -446,12 +491,12 @@ async def _build_ai_executive_briefing(
         "priority_skus": skus[:12],
     }
     prompt = (
-        "You are the retail business intelligence advisor for Urban Drift (urbandrift.ke),"
-        "a Kenyan fashion/streetwear retail and e-commerce store operating KES."
+        "You are the retail business intelligence advisor for Urban Drift (urbandrift.ke), "
+        "a Kenyan fashion/streetwear retail and e-commerce store operating in KES. "
         "Analyze the JSON metrics below and return ONLY valid JSON with keys: "
         '{"headline": string, "insights": [{"category": string, "severity": "critical"|"warning"|"good"|"info", "title": string, "detail": string}]}. '
         "Provide 3 to 4 concrete, data-backed recommendations referencing exact SKUs and KES figures.\n\n"
-        f"Metrics:\n{json.dumps(compact_context)}"
+        f"METRICS:\n{json.dumps(compact_context)}"
     )
 
     try:
@@ -493,10 +538,11 @@ async def _build_ai_executive_briefing(
 
     return fallback
 
+
 async def answer_bi_question(
-        db: AsyncSession,
-        question: str,
-        horizon_days: int = 14,
+    db: AsyncSession,
+    question: str,
+    horizon_days: int = 14,
 ) -> dict[str, Any]:
     bi = await generate_business_intelligence(db, horizon_days=horizon_days)
     q = question.strip()
@@ -534,7 +580,7 @@ async def answer_bi_question(
                     data = resp.json()
                     ans = (
                         data.get("candidates", [{}])[0]
-                        .get("context", {})
+                        .get("content", {})
                         .get("parts", [{}])[0]
                         .get("text", "")
                         .strip()
@@ -548,35 +594,34 @@ async def answer_bi_question(
         except Exception as exc:
             logger.warning("Gemini BI Q&A fallback triggered: %s", exc)
 
-    # Grounded deterministic Q&A fallback
-    if any(w in q_lower for w in ("restock", "stockout", "out of stock", "low")):
+    if any(w in q_lower for w in ("restock", "reorder", "stockout", "out of stock", "low")):
         needing = [s for s in skus if s["recommended_reorder_qty"] > 0]
         if not needing:
             answer = "All active SKUs currently have sufficient stock cover for the next 21 days."
-        else: 
+        else:
             top_list = ", ".join(
-                f"{s['product_name']} ({s['sku']}: order {s['recommended_reorder_qty']} units, ~KES {int(round(s['estimated_reorder_const'])):,})"
+                f"{s['product_name']} ({s['sku']}: order {s['recommended_reorder_qty']} units, ~KES {int(round(s['estimated_reorder_cost'])):,})"
                 for s in needing[:4]
             )
             answer = (
-                f"{len(needing)} SKU(s) require restocking with a total estimated supplier budet of "
+                f"{len(needing)} SKU(s) require restocking with a total estimated supplier budget of "
                 f"KES {int(round(kpis['recommended_reorder_budget'])):,}. Top priorities: {top_list}."
             )
     elif any(w in q_lower for w in ("slow", "dead", "promo", "discount", "clearance")):
         slow = [s for s in skus if s["risk_status"] == "slow_mover"]
         if not slow:
-            answer = "You currently have zero dead-stock SKUs-every active variant recorded sales in the past 30 days."
+            answer = "You currently have zero dead-stock SKUs—every active variant recorded sales in the past 30 days."
         else:
-            items = ", ".join(f"{s['product_namr']} ({s['sku']}, {s['available_stock']} units)" for s in slow[:4])
+            items = ", ".join(f"{s['product_name']} ({s['sku']}, {s['available_stock']} units)" for s in slow[:4])
             answer = (
                 f"There are {len(slow)} slow-moving SKU(s) holding KES {int(round(kpis['slow_mover_capital'])):,} "
-                f"in stock value with zero sales in 30 days: {items}. Running a bundle or 10-15% promo code on these will free cahs flow"
+                f"in stock value with zero sales in 30 days: {items}. Running a bundle or 10–15% promo code on these will free cash flow."
             )
     elif any(w in q_lower for w in ("channel", "pos", "online", "web", "margin", "profit")):
         answer = (
             f"Over the past 30 days, Urban Drift generated KES {int(round(kpis['revenue_30d'])):,} across "
-            f"{kpis['orders_30d']} paid orders (AOV: KES {int(round(kpis['aov_30d'])):,})."
-            f"In-store POS contributed {kpis['pos_share_pct']}% and Online Storefront contributed {kpis['online_share_pct']}%,"
+            f"{kpis['orders_30d']} paid orders (AOV: KES {int(round(kpis['aov_30d'])):,}). "
+            f"In-store POS contributed {kpis['pos_share_pct']}% and Online Storefront contributed {kpis['online_share_pct']}%, "
             f"with week-over-week revenue trending at {kpis['wow_growth_pct']:+.1f}%."
         )
     else:
@@ -587,13 +632,13 @@ async def answer_bi_question(
             else "no completed sales yet"
         )
         answer = (
-            f"Over the next {horizon_days} days, Urban Drift is projecetd to move {kpis['projected_units']} units "
-            f"(~KES {int(round(kpis['projecetd_revenue'])):.}). Top 30-day movers: {top_str}."
+            f"Over the next {horizon_days} days, Urban Drift is projected to move {kpis['projected_units']} units "
+            f"(~KES {int(round(kpis['projected_revenue'])):,}). Top 30-day movers: {top_str}. "
             f"Recommended restock budget is KES {int(round(kpis['recommended_reorder_budget'])):,} across {kpis['stockout_risk_count']} low-cover SKU(s)."
         )
 
     return {
         "question": q,
         "answer": answer,
-        "engine": "Urban Drift Productive Engine",
+        "engine": "Urban Drift Predictive Engine",
     }
