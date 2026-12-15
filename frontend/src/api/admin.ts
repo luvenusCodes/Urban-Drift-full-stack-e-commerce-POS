@@ -596,7 +596,7 @@ export async function askAiBusinessIntelligence(
         question: string;
         answer: string;
         engine: string;
-    }>("/reports/ai-intelligence/asl", {
+    }>("/reports/ai-intelligence/ask", {
         question,
         horizon_days: horizonDays,
     });
