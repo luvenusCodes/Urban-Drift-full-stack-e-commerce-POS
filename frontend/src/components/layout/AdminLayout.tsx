@@ -102,12 +102,6 @@ export function AdminLayout({ children }: AdminLayoutProps) {
             visible: isOwner && hasPermission("report:financial"),
         },
         {
-            to: "/admin/pnl",
-            label: "Dashboard & P&L",
-            icon: BarChart3,
-            visible: isOwner && hasPermission("report:financial"),
-        },
-        {
             to: "/admin/ai-insights",
             label: "AI Insights",
             icon: Sparkles,
