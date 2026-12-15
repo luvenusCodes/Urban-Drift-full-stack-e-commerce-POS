@@ -14,6 +14,27 @@ from app.services.notifications import send_password_reset_code
 logger = logging.getLogger(__name__)
 
 
+async def _ensure_password_reset_schema(db: AsyncSession) -> None:
+    await db.execute(
+        text("""
+            CREATE TABLE IF NOT EXISTS password_reset_codes (
+                reset_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                code_hash VARCHAR(128) NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL,
+                used_at TIMESTAMPTZ NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+    )
+    await db.execute(
+        text("""
+            CREATE INDEX IF NOT EXISTS idx_password_reset_codes_user_id
+            ON password_reset_codes (user_id, created_at DESC)
+        """)
+    )
+
+
 async def log_login_attempt(
     db: AsyncSession,
     *,
@@ -219,6 +240,8 @@ async def create_password_reset_code(
     if not user or user["status"] != "active":
         return
 
+    await _ensure_password_reset_schema(db)
+
     # Invalidate any prior unused codes for this user
     await db.execute(
         text("""
@@ -269,6 +292,8 @@ async def reset_password_with_code(
 ) -> None:
     normalized_email = email.strip().lower()
     code_hash = _hash_reset_code(code.strip())
+
+    await _ensure_password_reset_schema(db)
 
     res = await db.execute(
         text("""
