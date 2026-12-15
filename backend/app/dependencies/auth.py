@@ -28,6 +28,10 @@ STAFF_RESTRICTED_EXACT = {
     "returns:manage",
 }
 
+STAFF_DEFAULT_READ_PERMISSIONS = (
+    "returns:read",
+)
+
 
 def _apply_role_restrictions(user: dict[str, Any]) -> dict[str, Any]:
     roles = {str(r).lower() for r in (user.get("roles") or [])}
@@ -41,6 +45,10 @@ def _apply_role_restrictions(user: dict[str, Any]) -> dict[str, Any]:
                 for prefix in STAFF_RESTRICTED_PREFIXES
             )
         ]
+        existing_lower = {str(p).lower() for p in filtered_perms}
+        for default_perm in STAFF_DEFAULT_READ_PERMISSIONS:
+            if default_perm not in existing_lower:
+                filtered_perms.append(default_perm)
         user = {**user, "permissions": filtered_perms}
     return user
 

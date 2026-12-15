@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.config import settings
 from app.core.database import get_db
@@ -15,6 +16,19 @@ from app.routers.promotions import router as promotions_router
 from app.routers.returns_refunds import router as returns_refunds_router
 
 logger = logging.getLogger(__name__)
+
+DB_LEAK_SIGNATURES = (
+    "sqlalchemy",
+    "asyncpg",
+    "psycopg",
+    "mysql",
+    "[sql:",
+    "sqlstate",
+    "detail:",
+    "relation \"",
+    "column \"",
+    "syntax error at or near",
+)
 
 
 async def _sync_returns_rbac() -> None:
@@ -152,12 +166,40 @@ app = FastAPI(
 async def sqlalchemy_exception_handler(
     request: Request, exc: SQLAlchemyError
 ) -> JSONResponse:
-    logger.exception("Unhandled database error on %s, %s", request.method, request.url.path)
+    logger.exception("Unhandled database error on %s %s", request.method, request.url.path)
     return JSONResponse(
         status_code=500,
         content={
-            "detail": "A server data error ocurred. Please try again or contact support."
+            "detail": "We are experiencing an unexpected server error. Please try again or contact support."
         },
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def sanitized_http_exception_handler(
+    request: Request, exc: StarletteHTTPException
+) -> JSONResponse:
+    detail_str = str(exc.detail or "")
+    lowered = detail_str.lower()
+    if exc.status_code >= 500 or any(sig in lowered for sig in DB_LEAK_SIGNATURES):
+        logger.error(
+            "Sanitized internal DB/HTTP error on %s %s (%s): %s",
+            request.method,
+            request.url.path,
+            exc.status_code,
+            detail_str,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": "A server data error occurred. Please try again or contact support."
+            },
+            headers=exc.headers,
+        )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers=exc.headers,
     )
 
 
